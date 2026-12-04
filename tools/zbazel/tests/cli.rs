@@ -17,7 +17,9 @@ printf '%s\n' "$(pwd)" >> "$dir/cwd.log"
 for a in "$@"; do printf '%s\037' "$a" >> "$dir/args.log"; done
 printf '\n' >> "$dir/args.log"
 if [ "$1" = "query" ]; then
-  awk -v e="$3" -F '\t' '$1 == e { print $2 }' "$dir/responses.tsv"
+  # Pass the expression via the environment: `awk -v` would unescape
+  # backslashes (gawk turns \. into .), corrupting regex-bearing queries.
+  QUERY_EXPR="$3" awk -F '\t' '$1 == ENVIRON["QUERY_EXPR"] { print $2 }' "$dir/responses.tsv"
 fi
 exit 0
 "#;
