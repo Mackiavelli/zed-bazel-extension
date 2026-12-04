@@ -219,6 +219,8 @@ pub struct ProjectView {
     pub excluded: Vec<String>,
     pub targets: Vec<String>,
     pub derive_targets: Option<bool>,
+    /// The view file and every file it imports (that exists).
+    pub files: Vec<PathBuf>,
 }
 
 /// Reads a project view, following `import` / `try_import`.
@@ -226,6 +228,7 @@ pub fn read_project_view(root: &Path, file: &Path) -> Result<ProjectView, String
     let mut view = ProjectView::default();
     let mut seen = BTreeSet::new();
     parse_view(root, file, &mut view, &mut seen, true)?;
+    view.files = seen.into_iter().filter(|f| f.is_file()).collect();
     Ok(view)
 }
 

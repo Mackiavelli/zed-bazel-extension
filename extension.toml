@@ -10,8 +10,9 @@ repository = "https://github.com/mackiavelli/zed-bazel-extension"
 repository = "https://github.com/tree-sitter-grammars/tree-sitter-starlark"
 rev = "5654e4512e83f3a3f7dfab3de80715c1e2eea4a4"
 
-# `zbazel lsp`: BUILD/.bzl support. Declaring it also lets this extension pass
-# Bazel settings to jdtls (Zed's Java extension).
+# `zbazel lsp`: keeps the Java projects in sync with Bazel (auto sync) and
+# lets this extension pass Bazel settings to jdtls (Zed's Java extension).
+# Started for Java files too, so auto sync runs without opening a BUILD file.
 [language_servers.bazel-ls]
 name = "Bazel (zbazel)"
-languages = ["Bazel"]
+languages = ["Bazel", "Java"]

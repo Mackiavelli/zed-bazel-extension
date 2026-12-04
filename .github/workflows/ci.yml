@@ -158,6 +158,9 @@ jobs:
           zbazel java sync 2>&1 | tee sync.log
           grep -q '0 updated' sync.log
 
+      - name: Auto sync by the zbazel language server (startup and BUILD changes)
+        run: python3 tests/e2e/zbazel_lsp_e2e.py --workspace "$SAMPLE"
+
       - name: Download jdtls and Lombok
         run: |
           mkdir -p "$RUNNER_TEMP/jdtls"

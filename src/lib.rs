@@ -1,6 +1,7 @@
 //! Zed extension for Bazel.
 //!
-//! - Starts `zbazel lsp` for BUILD/.bzl files.
+//! - Starts `zbazel lsp` for BUILD/.bzl and Java files: auto sync of the Java
+//!   projects (`zbazel java sync`) on startup and when BUILD files change.
 //! - Configures jdtls (Zed's Java extension) for a Bazel workspace. The Java
 //!   projects come from `zbazel java sync`, which writes Eclipse project files
 //!   from what Bazel computed; jdtls imports them unmodified.
@@ -62,6 +63,21 @@ impl zed::Extension for BazelExtension {
             args: vec!["lsp".to_string()],
             env: worktree.shell_env(),
         })
+    }
+
+    /// `lsp.bazel-ls.settings` (e.g. `{"java": {"auto_sync": false}}`) as
+    /// zbazel's initialization options.
+    fn language_server_initialization_options(
+        &mut self,
+        language_server_id: &LanguageServerId,
+        worktree: &Worktree,
+    ) -> zed::Result<Option<Value>> {
+        if language_server_id.as_ref() != SERVER_ID {
+            return Ok(None);
+        }
+        Ok(LspSettings::for_worktree(SERVER_ID, worktree)
+            .ok()
+            .and_then(|s| s.settings))
     }
 
     fn language_server_additional_initialization_options(

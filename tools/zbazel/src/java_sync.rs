@@ -19,7 +19,7 @@ use serde_json::Value;
 
 use crate::{java, scope, workspace};
 
-const ASPECT_DIR: &str = ".eclipse/zbazel";
+pub const ASPECT_DIR: &str = ".eclipse/zbazel";
 const ASPECT_SOURCE: &str = include_str!("java_info.bzl");
 const ASPECT: &str = "//.eclipse/zbazel:java_info.bzl%zbazel_java_info";
 const PROJECTS_FILE: &str = ".eclipse/zbazel/projects.txt";
@@ -137,6 +137,9 @@ pub struct EclipseProject {
     pub project_xml: String,
     pub classpath_xml: String,
     pub jdt_prefs: Option<String>,
+    /// Labels of the targets whose jars are on the classpath (outside the
+    /// view); the sync builds them.
+    pub libraries: BTreeSet<String>,
 }
 
 /// Inputs from the world: paths of jars and the `package` line of sources.
@@ -237,6 +240,7 @@ pub fn generate(
         // Compile classpath: closure over deps and exports.
         let mut project_refs: BTreeSet<String> = BTreeSet::new();
         let mut libs: Vec<(String, Option<String>)> = Vec::new();
+        let mut libraries: BTreeSet<String> = BTreeSet::new();
         let mut seen_libs: BTreeSet<String> = BTreeSet::new();
         let mut visited: BTreeSet<&str> = BTreeSet::new();
         let mut stack: Vec<&str> = members
@@ -258,6 +262,9 @@ pub fn generate(
                     project_refs.insert(project_name(p, workspace_name));
                 }
                 None => {
+                    if !dep.outputs.is_empty() {
+                        libraries.insert(dep.label.clone());
+                    }
                     for out in &dep.outputs {
                         let Some(jar) = out.class_jar.as_ref().or(out.compile_jar.as_ref()) else {
                             continue;
@@ -349,6 +356,7 @@ pub fn generate(
             project_xml,
             classpath_xml: classpath,
             jdt_prefs,
+            libraries,
         });
     }
     projects
@@ -536,50 +544,143 @@ pub fn write_projects(
     Ok((written, unchanged, skipped))
 }
 
-pub fn run(dir: Option<&Path>, extra: &[String]) -> Result<ExitCode, String> {
-    let start = match dir {
-        Some(d) => workspace::absolute(d),
-        None => std::env::current_dir().map_err(|e| e.to_string())?,
-    };
-    let root = workspace::find_workspace_root(&start)
-        .ok_or_else(|| format!("no Bazel workspace found above {}", start.display()))?;
-    let view_file = root.join(java::VIEW_PATH);
-    if !view_file.is_file() {
-        return Err(format!(
-            "{} is missing; choose what to import first with `zbazel java init`",
-            view_file.display()
-        ));
+/// What a sync did.
+#[derive(Debug, Default)]
+pub struct SyncReport {
+    pub targets: usize,
+    pub projects: usize,
+    pub written: usize,
+    pub unchanged: usize,
+    pub skipped: Vec<String>,
+    /// Projects that didn't exist before this sync (jdtls must import them).
+    pub added: Vec<String>,
+    /// False if a Bazel build had errors (projects come from what succeeded).
+    pub build_ok: bool,
+}
+
+/// Where Bazel's own output goes.
+pub enum BazelOutput {
+    /// Our stderr (command line).
+    Stderr,
+    /// A log file (language server: stdout is the LSP channel).
+    Log(PathBuf),
+}
+
+pub const LOG_FILE: &str = ".eclipse/zbazel/sync.log";
+
+/// Is the project view usable for a sync?
+#[derive(Debug, PartialEq)]
+pub enum ViewState {
+    Missing,
+    /// Exists but imports nothing (placeholder from `zbazel java init`).
+    Empty,
+    Ready,
+}
+
+pub fn view_state(root: &Path) -> ViewState {
+    let file = root.join(java::VIEW_PATH);
+    if !file.is_file() {
+        return ViewState::Missing;
     }
-    let view = scope::read_project_view(&root, &view_file)?;
-    let patterns = scope::project_view_patterns(&root, &view_file)?;
+    match scope::read_project_view(root, &file) {
+        Ok(v) if v.directories.is_empty() && v.targets.is_empty() => ViewState::Empty,
+        _ => ViewState::Ready,
+    }
+}
+
+fn bazel_command(root: &Path, args: &[String], output: &BazelOutput) -> Result<bool, String> {
+    let mut cmd = Command::new(crate::bazel_binary());
+    cmd.current_dir(root).args(args).stdin(Stdio::null());
+    let line = format!("$ {} {}\n", crate::bazel_binary(), args.join(" "));
+    match output {
+        BazelOutput::Stderr => {
+            eprint!("\x1b[1m{line}\x1b[0m");
+            // Bazel's stdout to our stderr too, so the caller's stdout stays clean.
+            use std::os::fd::AsFd;
+            let err = std::io::stderr()
+                .as_fd()
+                .try_clone_to_owned()
+                .map_err(|e| e.to_string())?;
+            cmd.stdout(Stdio::from(err));
+        }
+        BazelOutput::Log(path) => {
+            use std::io::Write;
+            let mut log = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+                .map_err(|e| format!("{}: {e}", path.display()))?;
+            let _ = log.write_all(line.as_bytes());
+            let err = log.try_clone().map_err(|e| e.to_string())?;
+            cmd.stdout(Stdio::from(log)).stderr(Stdio::from(err));
+        }
+    }
+    let status = cmd
+        .status()
+        .map_err(|e| format!("could not start Bazel: {e}"))?;
+    Ok(status.success())
+}
+
+fn previous_projects(root: &Path) -> BTreeSet<String> {
+    std::fs::read_to_string(root.join(PROJECTS_FILE))
+        .unwrap_or_default()
+        .lines()
+        .filter(|l| !l.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// Syncs the workspace at `root`:
+/// 1. analysis of the project view with the aspect (writes only the small
+///    JSON files, so code being edited in the view never fails the sync);
+/// 2. builds the jars of libraries outside the view that the projects use;
+/// 3. writes the Eclipse projects.
+pub fn sync(
+    root: &Path,
+    extra: &[String],
+    output: &BazelOutput,
+    progress: &dyn Fn(&str),
+) -> Result<SyncReport, String> {
+    let view_file = root.join(java::VIEW_PATH);
+    match view_state(root) {
+        ViewState::Missing => {
+            return Err(format!(
+                "{} is missing; choose what to import with `zbazel java init`",
+                java::VIEW_PATH
+            ))
+        }
+        ViewState::Empty => return Err(format!(
+            "{} imports nothing yet; choose a project view with `zbazel java init --view <file>` \
+                 (or the task \"bazel: use project view for Java\")",
+            java::VIEW_PATH
+        )),
+        ViewState::Ready => {}
+    }
+    let view = scope::read_project_view(root, &view_file)?;
+    let patterns = scope::project_view_patterns(root, &view_file)?;
 
     let aspect_dir = root.join(ASPECT_DIR);
     write_if_changed(&aspect_dir.join("BUILD.bazel"), "# Generated by zbazel.\n")?;
     write_if_changed(&aspect_dir.join("java_info.bzl"), ASPECT_SOURCE)?;
+    if let BazelOutput::Log(path) = output {
+        let _ = std::fs::write(path, "");
+    }
     let bep = aspect_dir.join("build-events.json");
     let _ = std::fs::remove_file(&bep);
+    let patterns_file = aspect_dir.join("targets.txt");
+    write_if_changed(&patterns_file, &(patterns.join("\n") + "\n"))?;
 
+    progress("analyzing the project view");
     let mut args = vec![
         "build".to_string(),
         format!("--aspects={ASPECT}"),
-        "--output_groups=zbazel_java_info,zbazel_java_jars".to_string(),
+        "--output_groups=zbazel_java_info".to_string(),
         "--keep_going".to_string(),
         format!("--build_event_json_file={}", bep.display()),
     ];
     args.extend(extra.iter().cloned());
-    args.push("--".to_string());
-    args.extend(patterns);
-    eprintln!(
-        "\x1b[1m$ {} {}\x1b[0m",
-        crate::bazel_binary(),
-        args.join(" ")
-    );
-    let status = Command::new(crate::bazel_binary())
-        .current_dir(&root)
-        .args(&args)
-        .stdin(Stdio::null())
-        .status()
-        .map_err(|e| format!("could not start Bazel: {e}"))?;
+    args.push(format!("--target_pattern_file={}", patterns_file.display()));
+    let mut build_ok = bazel_command(root, &args, output)?;
 
     let events = std::fs::read_to_string(&bep).unwrap_or_default();
     let mut targets = Vec::new();
@@ -589,46 +690,95 @@ pub fn run(dir: Option<&Path>, extra: &[String]) -> Result<ExitCode, String> {
         targets.push(parse_target(&text)?);
     }
     if targets.is_empty() {
-        return Err(if status.success() {
+        return Err(if build_ok {
             "the project view contains no Java targets".to_string()
         } else {
             "the Bazel build failed before any Java target could be analyzed".to_string()
         });
     }
 
-    let paths = bazel_info(&root)?;
+    let paths = bazel_info(root)?;
     let workspace_name = root
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "workspace".into());
-    let env = (paths, root.clone());
+    let env = (paths, root.to_path_buf());
     let projects = generate(
         &targets,
         &ViewScope::from_view(&view),
         &workspace_name,
         &env,
     );
-    let (written, unchanged, skipped) = write_projects(&root, &projects)?;
 
+    let libraries: BTreeSet<&String> = projects.iter().flat_map(|p| &p.libraries).collect();
+    if !libraries.is_empty() {
+        progress(&format!("building {} libraries", libraries.len()));
+        let libs_file = aspect_dir.join("libraries.txt");
+        let content: String = libraries.iter().map(|l| format!("{l}\n")).collect();
+        write_if_changed(&libs_file, &content)?;
+        let mut args = vec![
+            "build".to_string(),
+            format!("--aspects={ASPECT}"),
+            "--output_groups=zbazel_java_jars".to_string(),
+            "--keep_going".to_string(),
+        ];
+        args.extend(extra.iter().cloned());
+        args.push(format!("--target_pattern_file={}", libs_file.display()));
+        build_ok &= bazel_command(root, &args, output)?;
+    }
+
+    progress("writing projects");
+    let before = previous_projects(root);
+    let (written, unchanged, skipped) = write_projects(root, &projects)?;
+    let added = projects
+        .iter()
+        .filter(|p| !before.contains(&p.dir) && !skipped.contains(&p.dir))
+        .map(|p| p.name.clone())
+        .collect();
+    Ok(SyncReport {
+        targets: targets.len(),
+        projects: projects.len() - skipped.len(),
+        written,
+        unchanged,
+        skipped,
+        added,
+        build_ok,
+    })
+}
+
+pub fn run(dir: Option<&Path>, extra: &[String]) -> Result<ExitCode, String> {
+    let start = match dir {
+        Some(d) => workspace::absolute(d),
+        None => std::env::current_dir().map_err(|e| e.to_string())?,
+    };
+    let root = workspace::find_workspace_root(&start)
+        .ok_or_else(|| format!("no Bazel workspace found above {}", start.display()))?;
+    let report = sync(&root, extra, &BazelOutput::Stderr, &|step| {
+        eprintln!("zbazel: {step}…")
+    })?;
     eprintln!(
-        "zbazel: {} Java projects from {} targets ({written} updated, {unchanged} unchanged).",
-        projects.len() - skipped.len(),
-        targets.len()
+        "zbazel: {} Java projects from {} targets ({} updated, {} unchanged).",
+        report.projects, report.targets, report.written, report.unchanged
     );
-    for s in &skipped {
+    for s in &report.skipped {
         eprintln!("zbazel: skipped {s}: it has a .project that zbazel didn't write");
     }
-    if !status.success() {
+    if !report.build_ok {
         eprintln!(
             "zbazel: the Bazel build had errors (see above); projects were generated from what succeeded."
         );
     }
     eprintln!(
-        "zbazel: make sure .gitignore contains: .project .classpath .settings/ {OUTPUT_FOLDER}/ .eclipse/\n\
-         zbazel: new projects are picked up after restarting the Java language server \
-         (`editor: restart language server`); changed ones automatically."
+        "zbazel: make sure .gitignore contains: .project .classpath .settings/ {OUTPUT_FOLDER}/ .eclipse/"
     );
-    Ok(if status.success() {
+    if !report.added.is_empty() {
+        eprintln!(
+            "zbazel: new projects ({}) are picked up after restarting the Java language server \
+             (`editor: restart language server`).",
+            report.added.join(", ")
+        );
+    }
+    Ok(if report.build_ok {
         ExitCode::SUCCESS
     } else {
         ExitCode::from(1)
@@ -782,6 +932,17 @@ mod tests {
         // Lombok reaches the service through the platform project's deps.
         assert!(orders.contains("/out/external/maven/lombok.jar"));
         assert!(orders.contains("<classpathentry kind=\"output\" path=\".zbazel-out\"/>"));
+        // Libraries the sync must build: outside the view only.
+        let libs: Vec<_> = projects[1].libraries.iter().map(String::as_str).collect();
+        assert_eq!(
+            libs,
+            [
+                "@@//libs/json:json",
+                "@@maven//:gson",
+                "@@maven//:junit",
+                "@@maven//:lombok"
+            ]
+        );
 
         let platform = &projects[0].classpath_xml;
         assert!(platform.contains("/out/external/maven/lombok.jar\" sourcepath=\"/out/external/maven/lombok-sources.jar\""));
@@ -900,6 +1061,7 @@ mod tests {
             project_xml: "x".into(),
             classpath_xml: "y".into(),
             jdt_prefs: None,
+            libraries: BTreeSet::new(),
         });
 
         let (written, unchanged, skipped) = write_projects(&root, &projects).unwrap();

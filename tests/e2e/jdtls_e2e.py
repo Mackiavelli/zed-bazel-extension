@@ -46,6 +46,7 @@ class Client:
         self.diagnostics = {}
         self.statuses = []
         self.log = []
+        self.registrations = []
         threading.Thread(target=self._reader, daemon=True).start()
 
     def _send(self, message):
@@ -91,6 +92,8 @@ class Client:
                     value = value.get(part, {}) if isinstance(value, dict) else {}
                 result.append(value)
         else:
+            if method == "client/registerCapability":
+                self.registrations.extend(msg["params"].get("registrations", []))
             result = None  # registerCapability, workDoneProgress/create, ...
         self._send({"jsonrpc": "2.0", "id": msg["id"], "result": result})
 
@@ -153,6 +156,48 @@ def position_of(text, needle, occurrence=1):
     line = text.count("\n", 0, index)
     column = index - (text.rfind("\n", 0, index) + 1)
     return {"line": line, "character": column + 1}
+
+
+def new_project_experiment(client, workspace):
+    """Informational: does jdtls import a project added by a sync while it
+    runs (via the file events Zed forwards), or does it need a restart?"""
+    watchers = [
+        w.get("globPattern")
+        for r in client.registrations
+        if r.get("method") == "workspace/didChangeWatchedFiles"
+        for w in r.get("registerOptions", {}).get("watchers", [])
+    ]
+    print(f"jdtls file watchers: {watchers}", flush=True)
+    pkg = workspace / "platform/extra"
+    src = pkg / "src/main/java/com/acme/platform/extra"
+    src.mkdir(parents=True, exist_ok=True)
+    (src / "Extra.java").write_text(
+        "package com.acme.platform.extra;\n\nimport com.acme.platform.Money;\n\n"
+        "public class Extra {\n  public static Money zero() { return new Money(0, \"EUR\"); }\n}\n"
+    )
+    (pkg / "BUILD.bazel").write_text(
+        'load("@rules_java//java:defs.bzl", "java_library")\n\n'
+        'java_library(name = "extra", srcs = glob(["src/main/java/**/*.java"]), deps = ["//platform"])\n'
+    )
+    try:
+        subprocess.run(["zbazel", "java", "sync"], cwd=workspace, check=True)
+        created = [pkg / ".project", pkg / ".classpath", pkg / "BUILD.bazel", src / "Extra.java"]
+        client.notify("workspace/didChangeWatchedFiles", {
+            "changes": [{"uri": uri(p), "type": 1} for p in created if p.exists()]
+        })
+        imported = False
+        deadline = time.time() + 90
+        while time.time() < deadline and not imported:
+            time.sleep(5)
+            projects = client.request(
+                "workspace/executeCommand", {"command": "java.project.getAll", "arguments": []}
+            ) or []
+            imported = any("platform/extra" in p for p in projects)
+        print(f"EXPERIMENT: new project imported by jdtls without restart: {imported}", flush=True)
+    except Exception as e:  # informational only
+        print(f"EXPERIMENT failed: {e}", flush=True)
+    finally:
+        shutil.rmtree(pkg, ignore_errors=True)
 
 
 def main():
@@ -255,6 +300,8 @@ def main():
         print(f"definition of {label}: {targets}", flush=True)
         if uri(money) not in targets:
             failures.append(f"Ctrl+click on {label} went to {targets}, expected {uri(money)}")
+
+    new_project_experiment(client, workspace)
 
     client.request("shutdown", None, timeout=60)
     client.notify("exit", None)

@@ -1,0 +1,167 @@
+#!/usr/bin/env python3
+"""End-to-end check of auto sync: `zbazel lsp` against real Bazel.
+
+Talks to `zbazel lsp` like Zed does, on the sample monorepo:
+
+1. on startup it syncs (removed .classpath files come back), with progress,
+2. a new package in the project view + a watched-file event for its BUILD file
+   gives a second sync that creates the new project and reports it,
+3. shutdown/exit is clean.
+
+Usage: zbazel_lsp_e2e.py --workspace DIR [--zbazel PATH]
+Standard library only.
+"""
+
+import argparse
+import json
+import shutil
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+TIMEOUT = 900
+
+
+class Server:
+    def __init__(self, cmd, cwd):
+        self.proc = subprocess.Popen(
+            cmd, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=sys.stderr
+        )
+        self.messages = []
+        self.cond = threading.Condition()
+        threading.Thread(target=self._reader, daemon=True).start()
+
+    def send(self, message):
+        body = json.dumps(message).encode()
+        self.proc.stdin.write(b"Content-Length: %d\r\n\r\n" % len(body) + body)
+        self.proc.stdin.flush()
+
+    def _reader(self):
+        while True:
+            length = None
+            while True:
+                line = self.proc.stdout.readline()
+                if not line:
+                    return
+                line = line.strip()
+                if not line:
+                    break
+                if line.lower().startswith(b"content-length:"):
+                    length = int(line.split(b":")[1])
+            msg = json.loads(self.proc.stdout.read(length))
+            if "id" in msg and "method" in msg:
+                self.send({"jsonrpc": "2.0", "id": msg["id"], "result": None})
+            method = msg.get("method")
+            if method == "$/progress":
+                value = msg["params"]["value"]
+                print(f"[progress] {value.get('kind')}: {value.get('title', '')} {value.get('message', '')}", flush=True)
+            elif method in ("window/showMessage", "window/logMessage"):
+                print(f"[{method}] {msg['params']['message']}", flush=True)
+            with self.cond:
+                self.messages.append(msg)
+                self.cond.notify_all()
+
+    def wait_for(self, what, predicate, timeout=TIMEOUT):
+        deadline = time.time() + timeout
+        with self.cond:
+            while not predicate(self.messages):
+                remaining = deadline - time.time()
+                if remaining <= 0 or self.proc.poll() is not None:
+                    sys.exit(f"FAILED: timed out waiting for {what}")
+                self.cond.wait(min(remaining, 5))
+            return list(self.messages)
+
+
+def ends(messages):
+    return [
+        m["params"]["value"]
+        for m in messages
+        if m.get("method") == "$/progress" and m["params"]["value"].get("kind") == "end"
+    ]
+
+
+def shown(messages):
+    return [m["params"]["message"] for m in messages if m.get("method") == "window/showMessage"]
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--workspace", required=True)
+    ap.add_argument("--zbazel", default="zbazel")
+    args = ap.parse_args()
+    ws = Path(args.workspace).resolve()
+
+    for f in ws.glob("**/.classpath"):
+        if "bazel-" not in str(f.relative_to(ws)):
+            f.unlink()
+    new_pkg = ws / "platform/extra"
+    shutil.rmtree(new_pkg, ignore_errors=True)
+
+    server = Server([args.zbazel, "lsp"], ws)
+    server.send({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+        "processId": None,
+        "rootUri": ws.as_uri(),
+        "capabilities": {
+            "window": {"workDoneProgress": True},
+            "workspace": {"didChangeWatchedFiles": {"dynamicRegistration": True}},
+        },
+    }})
+    server.send({"jsonrpc": "2.0", "method": "initialized", "params": {}})
+
+    failures = []
+    msgs = server.wait_for("startup sync", lambda m: len(ends(m)) >= 1)
+    print("startup sync:", ends(msgs)[0], flush=True)
+    if "failed" in ends(msgs)[0].get("message", ""):
+        failures.append(f"startup sync failed: {shown(msgs)}")
+    for f in ("platform/.classpath", "services/orders/.classpath"):
+        if not (ws / f).is_file():
+            failures.append(f"startup sync didn't write {f}")
+    if not any(m.get("method") == "client/registerCapability" for m in msgs):
+        failures.append("no file watchers registered")
+
+    # A new package inside the view.
+    src = new_pkg / "src/main/java/com/acme/platform/extra"
+    src.mkdir(parents=True)
+    (src / "Extra.java").write_text(
+        "package com.acme.platform.extra;\n\n"
+        "import com.acme.platform.Money;\n\n"
+        "public class Extra {\n  public static Money zero() { return new Money(0, \"EUR\"); }\n}\n"
+    )
+    (new_pkg / "BUILD.bazel").write_text(
+        'load("@rules_java//java:defs.bzl", "java_library")\n\n'
+        'java_library(\n    name = "extra",\n    srcs = glob(["src/main/java/**/*.java"]),\n'
+        '    deps = ["//platform"],\n)\n'
+    )
+    server.send({"jsonrpc": "2.0", "method": "workspace/didChangeWatchedFiles", "params": {
+        "changes": [{"uri": (new_pkg / "BUILD.bazel").as_uri(), "type": 1}]
+    }})
+    msgs = server.wait_for("sync after BUILD change", lambda m: len(ends(m)) >= 2)
+    print("second sync:", ends(msgs)[1], flush=True)
+    classpath = new_pkg / ".classpath"
+    if not classpath.is_file():
+        failures.append("new package got no project")
+    elif 'path="/platform"' not in classpath.read_text():
+        failures.append("new project doesn't reference the platform project:\n" + classpath.read_text())
+    if not any("platform.extra" in s for s in shown(msgs)):
+        failures.append(f"new project not reported: {shown(msgs)}")
+
+    server.send({"jsonrpc": "2.0", "id": 2, "method": "shutdown"})
+    server.send({"jsonrpc": "2.0", "method": "exit"})
+    code = server.proc.wait(timeout=60)
+    if code != 0:
+        failures.append(f"exit code {code}")
+
+    shutil.rmtree(new_pkg, ignore_errors=True)
+    if failures:
+        log = ws / ".eclipse/zbazel/sync.log"
+        if log.exists():
+            print("\nsync.log (last 60 lines):\n" + "\n".join(log.read_text().splitlines()[-60:]))
+        print("\nFAILED:\n  " + "\n  ".join(failures))
+        sys.exit(1)
+    print("\nOK: auto sync on startup and on BUILD changes.")
+
+
+if __name__ == "__main__":
+    main()
