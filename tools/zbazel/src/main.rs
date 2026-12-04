@@ -25,7 +25,8 @@ USAGE:
   zbazel build|test|run [OPTIONS] [-- <extra bazel flags>]
   zbazel pick build|test [-- <extra bazel flags>]   choose a subproject interactively
   zbazel targets --file <PATH> [--tests]
-  zbazel init [--dir <PATH>] [--force]
+  zbazel init [--dir <PATH>] [--force | --refresh] [--max-subprojects <N>]
+                         (default 2000; 0 = no subproject tasks)
 
 OPTIONS:
   --file <PATH>          File the command is about (source file or BUILD file)
@@ -35,7 +36,8 @@ OPTIONS:
   --recursive            Use //pkg/... (package of --file and everything below)
   --scope <S>            //... | //dir/... | any target pattern |
                          view:<path/to/file.bazelproject>
-  --last                 Reuse the scope chosen last with `zbazel pick`
+  --last                 Reuse the scope chosen last (zbazel pick or a subproject task)
+  --remember             Remember --scope as the last chosen scope
   --java-package <P>     Java package of the test/main class
   --outer-class <O>      Enclosing class for nested test classes
   --class <C>            Test or main class (simple name)
@@ -73,6 +75,9 @@ struct Options {
     recursive: bool,
     scope: Option<String>,
     last: bool,
+    remember: bool,
+    refresh: bool,
+    max_subprojects: Option<usize>,
     selector: JavaTestSelector,
     filter_style: Option<FilterStyle>,
     dry_run: bool,
@@ -108,7 +113,12 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
         "test" => execute(Verb::Test, &opts),
         "run" => execute(Verb::Run, &opts),
         "targets" => print_targets(&opts),
-        "init" => init::run(opts.dir.as_deref(), opts.force),
+        "init" => init::run(
+            opts.dir.as_deref(),
+            opts.force,
+            opts.refresh,
+            opts.max_subprojects.unwrap_or(init::MAX_SUBPROJECT_TASKS),
+        ),
         "-h" | "--help" | "help" => {
             print!("{USAGE}");
             Ok(ExitCode::SUCCESS)
@@ -156,6 +166,15 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
             "--recursive" => opts.recursive = true,
             "--scope" => opts.scope = non_empty(value("--scope")?),
             "--last" => opts.last = true,
+            "--remember" => opts.remember = true,
+            "--refresh" => opts.refresh = true,
+            "--max-subprojects" => {
+                let v = value("--max-subprojects")?;
+                opts.max_subprojects = Some(
+                    v.parse()
+                        .map_err(|_| format!("--max-subprojects needs a number, got '{v}'"))?,
+                )
+            }
             "--java-package" => opts.selector.package = non_empty(value("--java-package")?),
             "--outer-class" => opts.selector.outer_class = non_empty(value("--outer-class")?),
             "--class" => opts.selector.class = non_empty(value("--class")?),
@@ -327,6 +346,9 @@ fn resolve_targets(verb: Verb, ctx: &Context, opts: &Options) -> Result<Vec<Stri
     if let Some(scope) = scope {
         if verb == Verb::Run {
             return Err("`run` needs a single target, not a scope".to_string());
+        }
+        if opts.remember {
+            state::save_last_scope(&ctx.root, &scope);
         }
         return scope::resolve(&ctx.root, &scope);
     }

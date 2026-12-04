@@ -20,7 +20,16 @@ Bazel from the editor**. See [docs/ANALYSIS.md](docs/ANALYSIS.md) and
   - the target(s) of the current file, the current package, or the current
     project (`//pkg/...`: package of the file and everything below it);
   - the **whole repository** (`//...`);
-  - **choose a subproject…**: an interactive chooser in the task terminal
+  - **every subproject as its own task**, so Zed's task picker works as a
+    project list: open it (`task: spawn`, `alt-shift-t` on Linux) and type e.g.
+    `build orders` to get `bazel build: //services/orders/...`. Listed: every
+    package with everything below it, top-level areas (`//services/...`) and
+    every `.bazelproject` file. Choosing one also makes it the "last chosen
+    subproject". New projects appear after running the task **"bazel: refresh
+    subproject list"** (it regenerates `.zed/tasks.json` only if zbazel wrote
+    it). The list is capped at 2000 subprojects (`zbazel init
+    --max-subprojects N`; the refresh task uses the default);
+  - **choose a subproject…** (terminal): an interactive chooser in the task terminal
     listing `//...`, every `.bazelproject` file in the repo (IntelliJ's
     `.ijwb/` included) and every directory that contains packages
     (`//services/...`, `//services/orders/...`). It uses `fzf` if installed,
@@ -68,7 +77,7 @@ zbazel build|test|run [--file PATH] [--target //pkg:name | :name] [--whole-packa
                       [--filter-style regex|plain] [--dry-run] [-- <extra bazel flags>]
 zbazel pick build|test [-- <extra bazel flags>]
 zbazel targets --file PATH [--tests]
-zbazel init [--dir PATH] [--force]
+zbazel init [--dir PATH] [--force | --refresh] [--max-subprojects N]
 ```
 
 - Owning target: the nearest BUILD package of the file, then

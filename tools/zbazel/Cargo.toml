@@ -11,3 +11,6 @@ publish = false
 [[bin]]
 name = "zbazel"
 path = "src/main.rs"
+
+[dev-dependencies]
+serde_json = "1"

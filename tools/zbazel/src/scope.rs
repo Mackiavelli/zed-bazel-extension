@@ -22,25 +22,75 @@ const WORKSPACE_BOUNDARIES: &[&str] =
 const PROJECT_VIEW_DIRS: &[&str] = &[".ijwb", ".clwb", ".aswb", ".eclipse"];
 const SKIPPED_DIRS: &[&str] = &["node_modules"];
 
-/// Everything that can be chosen in the picker, in display order:
+/// Packages (directories with a BUILD file) and project views of a workspace.
+pub struct Discovery {
+    pub package_dirs: BTreeSet<String>,
+    pub views: BTreeSet<String>,
+}
+
+pub fn discover(root: &Path) -> Discovery {
+    let ignored = bazelignore(root);
+    let mut package_dirs = BTreeSet::new();
+    let mut views = BTreeSet::new();
+    walk(root, root, &ignored, &mut package_dirs, &mut views);
+    Discovery {
+        package_dirs,
+        views,
+    }
+}
+
+fn view_candidates(views: &BTreeSet<String>) -> impl Iterator<Item = Candidate> + '_ {
+    views.iter().map(|view| Candidate {
+        display: format!("view: {view}"),
+        value: format!("view:{view}"),
+    })
+}
+
+fn pattern_candidate(dir: &str) -> Candidate {
+    let pattern = format!("//{dir}/...");
+    Candidate {
+        display: pattern.clone(),
+        value: pattern,
+    }
+}
+
+/// Subprojects offered as individual tasks in Zed's task picker: project
+/// views, top-level areas (`//services/...`) and every package with
+/// everything below it (`//services/orders/...`). At most `limit` entries;
+/// shallow directories win when there are more.
+pub fn subprojects(discovery: &Discovery, limit: usize) -> (Vec<Candidate>, usize) {
+    let mut dirs: BTreeSet<String> = discovery.package_dirs.clone();
+    dirs.extend(
+        discovery
+            .package_dirs
+            .iter()
+            .filter_map(|d| d.split('/').next().map(str::to_string)),
+    );
+    let total = discovery.views.len() + dirs.len();
+    let mut out: Vec<Candidate> = view_candidates(&discovery.views).collect();
+    let mut by_depth: Vec<&String> = dirs.iter().collect();
+    by_depth.sort_by_key(|d| (d.matches('/').count(), (*d).clone()));
+    let room = limit.saturating_sub(out.len());
+    let mut chosen: Vec<&String> = by_depth.into_iter().take(room).collect();
+    chosen.sort();
+    out.extend(chosen.into_iter().map(|d| pattern_candidate(d)));
+    (out, total)
+}
+
+/// Everything that can be chosen in the terminal picker, in display order:
 /// whole repository, project views, then every directory that contains
 /// Bazel packages as `//dir/...`.
 pub fn candidates(root: &Path) -> Vec<Candidate> {
-    let ignored = bazelignore(root);
-    let mut package_dirs: BTreeSet<String> = BTreeSet::new();
-    let mut views: BTreeSet<String> = BTreeSet::new();
-    walk(root, root, &ignored, &mut package_dirs, &mut views);
+    let Discovery {
+        package_dirs,
+        views,
+    } = discover(root);
 
     let mut out = vec![Candidate {
         display: "//...   (whole repository)".to_string(),
         value: "//...".to_string(),
     }];
-    for view in views {
-        out.push(Candidate {
-            display: format!("view: {view}"),
-            value: format!("view:{view}"),
-        });
-    }
+    out.extend(view_candidates(&views));
     // Every ancestor of a package is a useful scope too (e.g. //services/...).
     let mut scopes: BTreeSet<String> = BTreeSet::new();
     for dir in &package_dirs {
@@ -53,13 +103,7 @@ pub fn candidates(root: &Path) -> Vec<Candidate> {
             scopes.insert(prefix.clone());
         }
     }
-    for scope in scopes {
-        let pattern = format!("//{scope}/...");
-        out.push(Candidate {
-            display: pattern.clone(),
-            value: pattern,
-        });
-    }
+    out.extend(scopes.iter().map(|d| pattern_candidate(d)));
     out
 }
 
@@ -421,6 +465,49 @@ mod tests {
                 "//services/orders/...",
             ]
         );
+    }
+
+    #[test]
+    fn subprojects_for_task_picker() {
+        let root = tmp("subprojects");
+        write(&root, "MODULE.bazel", "");
+        write(&root, "services/orders/BUILD.bazel", "");
+        write(&root, "services/billing/core/BUILD", "");
+        write(&root, "platform/BUILD", "");
+        write(
+            &root,
+            "tools/ij/orders.bazelproject",
+            "directories:\n  services/orders\n",
+        );
+        let d = discover(&root);
+        let (all, total) = subprojects(&d, 100);
+        let values: Vec<_> = all.iter().map(|c| c.value.as_str()).collect();
+        // Packages and top-level areas; intermediate dirs without BUILD
+        // (services/billing) are left to the terminal picker.
+        assert_eq!(
+            values,
+            [
+                "view:tools/ij/orders.bazelproject",
+                "//platform/...",
+                "//services/...",
+                "//services/billing/core/...",
+                "//services/orders/...",
+            ]
+        );
+        assert_eq!(total, 5);
+
+        // With a limit, views and shallow directories are kept first.
+        let (limited, total) = subprojects(&d, 3);
+        let values: Vec<_> = limited.iter().map(|c| c.value.as_str()).collect();
+        assert_eq!(
+            values,
+            [
+                "view:tools/ij/orders.bazelproject",
+                "//platform/...",
+                "//services/..."
+            ]
+        );
+        assert_eq!(total, 5);
     }
 
     #[test]
