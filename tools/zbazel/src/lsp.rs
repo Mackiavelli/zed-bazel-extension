@@ -364,12 +364,6 @@ fn run_sync(client: &Client, session: &Session, syncer: &dyn Syncer, timing: Tim
         Ok(r) => format!("{} (with Bazel errors)", report_summary(r)),
         Err(_) => "failed".to_string(),
     };
-    if let Some(token) = &token {
-        client.notify(
-            "$/progress",
-            json!({"token": token, "value": {"kind": "end", "message": end}}),
-        );
-    }
     let log = java_sync::LOG_FILE;
     match result {
         Ok(r) => {
@@ -390,6 +384,7 @@ fn run_sync(client: &Client, session: &Session, syncer: &dyn Syncer, timing: Tim
                      Bazel's output: {log}"
                 ));
             }
+            progress("updating jdtls");
             let worktree = session.worktree.as_deref().unwrap_or(root);
             let dirs = jdtls_link::proxy_dirs(session.jdtls_proxy_dir.as_deref());
             let outcome = jdtls_link::reconcile(&dirs, worktree, &r.project_dirs, &r.removed_dirs);
@@ -419,6 +414,14 @@ fn run_sync(client: &Client, session: &Session, syncer: &dyn Syncer, timing: Tim
             }
         }
         Err(e) => client.warn_once(&format!("Bazel sync failed: {e}. Bazel's output: {log}")),
+    }
+    // Ended last, so the status bar also covers updating jdtls and every
+    // message about this sync precedes the end.
+    if let Some(token) = &token {
+        client.notify(
+            "$/progress",
+            json!({"token": token, "value": {"kind": "end", "message": end}}),
+        );
     }
 }
 
