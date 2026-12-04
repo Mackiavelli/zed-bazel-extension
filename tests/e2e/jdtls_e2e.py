@@ -186,6 +186,44 @@ def zbazel_sync(workspace, proxy_dir):
     return out.stdout
 
 
+DEEP = "platform/deep/l2/l3/l4/l5"  # 6 levels: below jdtls's project scan depth (5)
+
+
+def add_package(workspace, rel, java_pkg):
+    pkg = workspace / rel
+    src = pkg / "src/main/java" / java_pkg.replace(".", "/")
+    src.mkdir(parents=True, exist_ok=True)
+    (src / "Extra.java").write_text(
+        f"package {java_pkg};\n\nimport com.acme.platform.Money;\n\n"
+        "public class Extra {\n  public static Money zero() { return new Money(0, \"EUR\"); }\n}\n"
+    )
+    (pkg / "BUILD.bazel").write_text(
+        'load("@rules_java//java:defs.bzl", "java_library")\n\n'
+        'java_library(name = "extra", srcs = glob(["src/main/java/**/*.java"]), deps = ["//platform"])\n'
+    )
+    return pkg
+
+
+def deep_project_check(client, workspace, proxy_dir):
+    """The deep package was synced before jdtls started; its startup scan
+    doesn't reach it, the next sync makes jdtls import it."""
+    failures = []
+    pkg = workspace / DEEP
+    try:
+        at_start = any(DEEP in p for p in project_names(client))
+        print(f"deep project found by jdtls's own startup scan: {at_start}", flush=True)
+        zbazel_sync(workspace, proxy_dir)
+        if proxy_dir and not wait_projects(client, lambda ps: any(DEEP in p for p in ps)):
+            failures.append(f"deep project {DEEP} was not imported after a sync")
+        (pkg / "BUILD.bazel").unlink()
+        zbazel_sync(workspace, proxy_dir)
+        if proxy_dir and not wait_projects(client, lambda ps: not any(DEEP in p for p in ps)):
+            failures.append(f"removed deep project {DEEP} is still imported")
+    finally:
+        shutil.rmtree(workspace / "platform/deep", ignore_errors=True)
+    return failures
+
+
 def new_project_check(client, workspace, proxy_dir):
     """A package added while jdtls runs: `zbazel java sync` tells jdtls through
     the Java extension's proxy, so it is imported without a restart; removing
@@ -259,6 +297,10 @@ def main():
         f"--jvm-arg=-javaagent:{Path(args.lombok).resolve()}",
         "--jvm-arg=-Xmx2g",
     ]
+    # A package deeper than jdtls's startup scan, synced before jdtls starts.
+    add_package(workspace, DEEP, "com.acme.platform.deep")
+    zbazel_sync(workspace, None)
+
     proxy_dir = None
     if args.proxy:
         # As the Java extension does: java-lsp-proxy <workdir> <bin> [args...],
@@ -349,6 +391,7 @@ def main():
         if uri(money) not in targets:
             failures.append(f"Ctrl+click on {label} went to {targets}, expected {uri(money)}")
 
+    failures += deep_project_check(client, workspace, proxy_dir)
     failures += new_project_check(client, workspace, proxy_dir)
 
     client.request("shutdown", None, timeout=60)

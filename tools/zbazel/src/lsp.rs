@@ -380,21 +380,23 @@ fn run_sync(client: &Client, session: &Session, syncer: &dyn Syncer, timing: Tim
             if r.build_ok {
                 client.clear_warning();
             } else {
+                let kept = if r.kept.is_empty() {
+                    String::new()
+                } else {
+                    format!(" Kept the previous projects of: {}.", r.kept.join(", "))
+                };
                 client.warn_once(&format!(
-                    "Bazel sync had errors; Java projects were updated from what succeeded. \
+                    "Bazel sync had errors; Java projects were updated from what succeeded.{kept} \
                      Bazel's output: {log}"
                 ));
             }
             let worktree = session.worktree.as_deref().unwrap_or(root);
             let dirs = jdtls_link::proxy_dirs(session.jdtls_proxy_dir.as_deref());
-            let outcome = jdtls_link::apply(&dirs, worktree, &r.added_dirs, &r.removed_dirs);
+            let outcome = jdtls_link::reconcile(&dirs, worktree, &r.project_dirs, &r.removed_dirs);
             match &outcome {
-                jdtls_link::Outcome::Sent => client.log(
+                jdtls_link::Outcome::Sent { imported, removed } => client.log(
                     MSG_INFO,
-                    &format!(
-                        "zbazel: jdtls is importing new projects: {}",
-                        r.added.join(", ")
-                    ),
+                    &format!("zbazel: told jdtls: {imported} new, {removed} removed projects"),
                 ),
                 jdtls_link::Outcome::Failed(e) => {
                     client.log(MSG_WARNING, &format!("zbazel: could not reach jdtls: {e}"))
@@ -675,11 +677,7 @@ mod tests {
                 } else {
                     vec![]
                 },
-                added_dirs: if n == 1 {
-                    vec![PathBuf::from("/nonexistent/platform")]
-                } else {
-                    vec![]
-                },
+                project_dirs: vec![PathBuf::from("/nonexistent/platform")],
                 build_ok: true,
                 ..Default::default()
             })

@@ -79,14 +79,11 @@ Setup:
    `java init` writes `.eclipse/.bazelproject` with `import <your view>`. In
    Zed the same is available as tasks ("bazel: use project view for Java: …",
    "bazel: sync Java projects (for jdtls)").
-3. Add the generated files to `.gitignore`:
-   ```
-   .project
-   .classpath
-   .settings/
-   .zbazel-out/
-   .eclipse/
-   ```
+3. Nothing to add to `.gitignore`: the first sync adds the generated files
+   (`.project`, `.classpath`, `.settings/`, `.zbazel-out/`, `.eclipse/`) to
+   the repository's local `.git/info/exclude`, which is never committed and
+   is shared by all worktrees. (Already tracked files of those names are not
+   affected.)
 4. Open the **monorepo root** in Zed and open a Java file.
 5. Recommended `.bazelrc` entries (also used by the sample in
    `testdata/java-monorepo`):
@@ -125,6 +122,9 @@ package added while jdtls runs is imported and compiles, and removing it drops
 the project. If jdtls can't be reached (e.g. a future Java extension release
 changes the proxy), you get a notification to restart the Java language server
 instead (`editor: restart language server`).
+If a sync fails because a `BUILD` file has an error, the projects of the
+packages that failed keep their previous configuration and no project is
+removed, so jdtls keeps working while you fix the file.
 The sync never overwrites a `.project`
 it didn't write, and removes the projects it generated earlier that left the
 view. `zbazel java sync` and the task "bazel: sync Java projects (for jdtls)"

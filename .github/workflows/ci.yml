@@ -135,8 +135,8 @@ jobs:
         working-directory: ${{ env.SAMPLE }}
         run: |
           zbazel run --file="$PWD/services/orders/src/main/java/com/acme/orders/OrdersServer.java" \
-            --java-package=com.acme.orders --class=OrdersServer | tee run.log
-          grep -q 'total: Money(cents=350, currency=EUR)' run.log
+            --java-package=com.acme.orders --class=OrdersServer | tee "$RUNNER_TEMP/run.log"
+          grep -q 'total: Money(cents=350, currency=EUR)' "$RUNNER_TEMP/run.log"
       - name: zbazel java init picks the team project view
         working-directory: ${{ env.SAMPLE }}
         run: |
@@ -155,8 +155,13 @@ jobs:
           grep -q 'path="/platform"' services/orders/.classpath
           grep -q 'lombok' platform/.classpath
           # A second sync changes nothing.
-          zbazel java sync 2>&1 | tee sync.log
-          grep -q '0 updated' sync.log
+          zbazel java sync 2>&1 | tee "$RUNNER_TEMP/sync.log"
+          grep -q '0 updated' "$RUNNER_TEMP/sync.log"
+          # Generated files are hidden from git by .git/info/exclude (the
+          # sample's .gitignore doesn't list them).
+          cat "$(git rev-parse --git-path info/exclude)"
+          git status --porcelain --untracked-files=all .
+          test -z "$(git status --porcelain --untracked-files=all .)"
 
       - name: Auto sync by the zbazel language server (startup and BUILD changes)
         run: python3 tests/e2e/zbazel_lsp_e2e.py --workspace "$SAMPLE"

@@ -1,6 +1,1 @@
 bazel-*
-.eclipse/
-.project
-.classpath
-.settings/
-.zbazel-out/

@@ -5,9 +5,10 @@
 //! runs jdtls behind `java-lsp-proxy`, which accepts LSP requests over HTTP
 //! on 127.0.0.1 and writes its port to
 //! `<java extension work dir>/proxy/<sha1 hex of the worktree root>`
-//! (zed-extensions/java, `crates/proxy`). Through it we send
-//! `java.project.changeImportedProjects` (imports the given `.project` files,
-//! deletes the given projects; jdtls runs it as a background job).
+//! (zed-extensions/java, `crates/proxy`). Through it we ask for
+//! `java.project.getAll` and send `java.project.changeImportedProjects` for
+//! the difference (imports the given `.project` files, deletes the given
+//! projects; jdtls runs it as a background job).
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -99,49 +100,120 @@ fn post(port: u16, body: &Value) -> Result<Value, String> {
 
 #[derive(Debug, PartialEq)]
 pub enum Outcome {
-    /// Nothing to tell jdtls.
-    NothingToDo,
-    /// jdtls is importing / removing the projects.
-    Sent,
+    /// jdtls already has exactly the projects it should.
+    UpToDate,
+    /// jdtls is importing / removing projects.
+    Sent {
+        imported: usize,
+        removed: usize,
+    },
     /// No running jdtls (proxy) found for this worktree.
     NoJdtls,
     Failed(String),
 }
 
-/// Asks the running jdtls of `root` to import `added` and drop `removed`
-/// project directories. Retries while jdtls is still starting.
-pub fn apply(dirs: &[PathBuf], root: &Path, added: &[PathBuf], removed: &[PathBuf]) -> Outcome {
-    if added.is_empty() && removed.is_empty() {
-        return Outcome::NothingToDo;
+/// The result of a forwarded request, or its error message.
+fn result_of(reply: Value) -> Result<Value, String> {
+    match reply.get("error") {
+        None => Ok(reply.get("result").cloned().unwrap_or(Value::Null)),
+        Some(e) => Err(e
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("error")
+            .to_string()),
+    }
+}
+
+/// Path of a `file:` URI as jdtls writes them (`file:/a/b/` or `file:///a/b`).
+fn uri_path(uri: &str) -> Option<PathBuf> {
+    let rest = uri.strip_prefix("file:")?;
+    let bytes = rest.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(b) = u8::from_str_radix(&rest[i + 1..i + 3], 16) {
+                out.push(b);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    let path = String::from_utf8(out).ok()?;
+    Some(PathBuf::from(format!("/{}", path.trim_start_matches('/'))))
+}
+
+fn normalize(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+fn reconcile_once(port: u16, projects: &[PathBuf], removed: &[PathBuf]) -> Result<Outcome, String> {
+    let all = result_of(post(
+        port,
+        &json!({
+            "method": "workspace/executeCommand",
+            "params": {"command": "java.project.getAll", "arguments": []}
+        }),
+    )?)?;
+    let loaded: std::collections::BTreeSet<PathBuf> = all
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter_map(uri_path)
+        .map(|p| normalize(&p))
+        .collect();
+    let to_import: Vec<PathBuf> = projects
+        .iter()
+        .filter(|d| !loaded.contains(&normalize(d)))
+        .map(|d| d.join(".project"))
+        .collect();
+    let to_remove: Vec<PathBuf> = removed
+        .iter()
+        .filter(|d| loaded.contains(&normalize(d)))
+        .cloned()
+        .collect();
+    if to_import.is_empty() && to_remove.is_empty() {
+        return Ok(Outcome::UpToDate);
+    }
+    result_of(post(port, &change_request(&to_import, &to_remove))?)?;
+    Ok(Outcome::Sent {
+        imported: to_import.len(),
+        removed: to_remove.len(),
+    })
+}
+
+/// Makes the running jdtls of `root` load exactly zbazel's projects: imports
+/// those of `projects` it doesn't have (new ones, and ones its startup scan
+/// missed: it only looks 5 directories deep) and drops those of `removed` it
+/// still has. Retries while jdtls is still starting.
+pub fn reconcile(
+    dirs: &[PathBuf],
+    root: &Path,
+    projects: &[PathBuf],
+    removed: &[PathBuf],
+) -> Outcome {
+    if projects.is_empty() && removed.is_empty() {
+        return Outcome::UpToDate;
     }
     let Some(file) = port_file(dirs, root) else {
         return Outcome::NoJdtls;
     };
-    let project_files: Vec<PathBuf> = added.iter().map(|d| d.join(".project")).collect();
-    let request = change_request(&project_files, removed);
     let mut last_error = String::new();
     for attempt in 0..6 {
         if attempt > 0 {
             std::thread::sleep(Duration::from_secs(5));
         }
-        let port = match std::fs::read_to_string(&file)
+        let Some(port) = std::fs::read_to_string(&file)
             .ok()
             .and_then(|p| p.trim().parse::<u16>().ok())
-        {
-            Some(p) => p,
-            None => return Outcome::NoJdtls, // proxy exited meanwhile
+        else {
+            return Outcome::NoJdtls; // proxy exited meanwhile
         };
-        match post(port, &request) {
-            Ok(reply) => match reply.get("error") {
-                None => return Outcome::Sent,
-                Some(e) => {
-                    last_error = e
-                        .get("message")
-                        .and_then(Value::as_str)
-                        .unwrap_or("error")
-                        .to_string()
-                }
-            },
+        match reconcile_once(port, projects, removed) {
+            Ok(outcome) => return outcome,
             Err(e) => last_error = e,
         }
     }
@@ -226,56 +298,133 @@ mod tests {
         );
     }
 
-    #[test]
-    fn sends_change_to_the_proxy_of_this_worktree() {
-        let dir = std::env::temp_dir().join(format!("zbazel-proxy-{}", std::process::id()));
+    /// Reads one HTTP request (headers and the whole body).
+    fn read_request(s: &mut TcpStream) -> String {
+        let mut data = Vec::new();
+        let mut buf = [0; 4096];
+        loop {
+            let n = s.read(&mut buf).unwrap();
+            data.extend_from_slice(&buf[..n]);
+            let text = String::from_utf8_lossy(&data).into_owned();
+            if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                let length: usize = head
+                    .lines()
+                    .find_map(|l| l.strip_prefix("Content-Length: "))
+                    .and_then(|v| v.trim().parse().ok())
+                    .unwrap_or(0);
+                if body.len() >= length || n == 0 {
+                    return text;
+                }
+            }
+            if n == 0 {
+                return text;
+            }
+        }
+    }
+
+    /// A fake proxy: answers `java.project.getAll` with `loaded`, records
+    /// every request body.
+    fn fake_proxy(dir: &Path, root: &str, loaded: Vec<String>) -> std::sync::mpsc::Receiver<Value> {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::fs::write(dir.join(hex(&sha1(root.as_bytes()))), port.to_string()).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut s = stream.unwrap();
+                let request = read_request(&mut s);
+                assert!(request.starts_with("POST / HTTP/1.1"), "{request}");
+                let body: Value =
+                    serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
+                let result = if body["params"]["command"] == "java.project.getAll" {
+                    json!(loaded)
+                } else {
+                    Value::Null
+                };
+                let reply = json!({"jsonrpc": "2.0", "id": "x", "result": result}).to_string();
+                write!(
+                    s,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{reply}",
+                    reply.len()
+                )
+                .unwrap();
+                let _ = tx.send(body);
+            }
+        });
+        rx
+    }
+
+    fn proxy_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("zbazel-proxy-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn imports_what_jdtls_lacks_and_drops_what_is_gone() {
+        let dir = proxy_dir("diff");
         let root = Path::new("/work/monorepo");
+        let projects = [root.join("platform"), root.join("services/deep/a/b/c/new")];
         assert_eq!(
-            apply(std::slice::from_ref(&dir), root, &[root.join("p")], &[]),
+            reconcile(std::slice::from_ref(&dir), root, &projects, &[]),
             Outcome::NoJdtls
         );
 
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let name = hex(&sha1(b"/work/monorepo"));
-        std::fs::write(dir.join(name), port.to_string()).unwrap();
-        let server = std::thread::spawn(move || {
-            let (mut s, _) = listener.accept().unwrap();
-            let mut buf = vec![0; 8192];
-            let n = s.read(&mut buf).unwrap();
-            let reply = r#"{"jsonrpc":"2.0","id":"x","result":null}"#;
-            write!(
-                s,
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{reply}",
-                reply.len()
-            )
-            .unwrap();
-            String::from_utf8_lossy(&buf[..n]).into_owned()
-        });
-        let outcome = apply(
+        let requests = fake_proxy(
+            &dir,
+            "/work/monorepo",
+            vec![
+                "file:/work/monorepo/platform/".into(),
+                "file:/work/monorepo/services/old/".into(),
+                "file:/home/user/.cache/jdtls/jdt.ls-java-project/".into(),
+            ],
+        );
+        let outcome = reconcile(
             &[PathBuf::from("/nonexistent"), dir.clone()],
             Path::new("/work/monorepo/"),
-            &[root.join("services/new")],
-            &[root.join("services/old")],
+            &projects,
+            &[
+                root.join("services/old"),
+                root.join("services/never-loaded"),
+            ],
         );
-        assert_eq!(outcome, Outcome::Sent);
-        let request = server.join().unwrap();
-        assert!(request.starts_with("POST / HTTP/1.1"));
-        let body: Value = serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
         assert_eq!(
-            body["params"]["command"],
+            outcome,
+            Outcome::Sent {
+                imported: 1,
+                removed: 1
+            }
+        );
+        assert_eq!(
+            requests.recv().unwrap()["params"]["command"],
+            "java.project.getAll"
+        );
+        let change = requests.recv().unwrap();
+        assert_eq!(
+            change["params"]["command"],
             "java.project.changeImportedProjects"
         );
         assert_eq!(
-            body["params"]["arguments"],
+            change["params"]["arguments"],
             json!([
-                ["file:///work/monorepo/services/new/.project"],
+                ["file:///work/monorepo/services/deep/a/b/c/new/.project"],
                 [],
                 ["file:///work/monorepo/services/old"]
             ])
         );
-        assert_eq!(apply(&[dir], root, &[], &[]), Outcome::NothingToDo);
+    }
+
+    #[test]
+    fn nothing_is_sent_when_jdtls_is_up_to_date() {
+        let dir = proxy_dir("same");
+        let requests = fake_proxy(&dir, "/w", vec!["file:///w/a%20b/".into()]);
+        let outcome = reconcile(&[dir], Path::new("/w"), &[PathBuf::from("/w/a b")], &[]);
+        assert_eq!(outcome, Outcome::UpToDate);
+        assert_eq!(
+            requests.recv().unwrap()["params"]["command"],
+            "java.project.getAll"
+        );
+        assert!(requests.try_recv().is_err());
     }
 }

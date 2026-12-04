@@ -285,10 +285,10 @@ them on the next green run.
 
 6. **New/removed projects without a restart.** jdtls 1.63 registers watchers
    for `.project`/`.classpath` but only imports projects at startup (checked in
-   CI). After a sync that added or removed projects, zbazel sends
+   CI). After each sync zbazel asks jdtls for `java.project.getAll` and sends
    `workspace/executeCommand java.project.changeImportedProjects` with
-   `[[new .project URIs], [], [removed project folder URIs]]` (a background
-   job in jdtls). zbazel isn't jdtls's client, so it goes through the Java
+   `[[.project URIs jdtls lacks], [], [removed project folders it still has]]`
+   (a background job in jdtls), or nothing if jdtls is up to date. zbazel isn't jdtls's client, so it goes through the Java
    extension's `java-lsp-proxy`, which forwards HTTP `POST {method, params}`
    on 127.0.0.1 to jdtls; its port is in
    `<Zed extensions work dir>/java/proxy/<sha1(worktree root)>`. This is an
@@ -299,8 +299,22 @@ them on the next green run.
 
 Known limits, to revisit if they matter in the real monorepo: generated sources
 (annotation processors other than Lombok) are not attached yet; the
-runtime classpath (debugging) isn't modelled; jdtls's project scan has a
-depth limit, so very deep packages may need checking.
+runtime classpath (debugging) isn't modelled.
+
+Robustness rules:
+- **Failed analysis never removes projects.** With `--keep_going`, a package
+  whose BUILD file has an error (and every package depending on it) produces
+  no aspect output. When the analysis command fails, stale projects are not
+  removed, and packages named in failed BEP events (`aborted`, or `completed`
+  without `success`) keep their existing files instead of a partial
+  classpath. The next successful sync cleans up.
+- **jdtls's startup scan is only 5 directories deep** (`BasicFileDetector`
+  default `maxDepth`). Each sync therefore compares `java.project.getAll`
+  with zbazel's project list and imports whatever jdtls lacks, so deeper
+  packages are loaded too (checked in CI with a 6-level package).
+- **Generated files stay out of git** through `.git/info/exclude`
+  (`git rev-parse --git-path info/exclude`, shared by worktrees), added once
+  behind a marker comment.
 
 ### 2.2 Evaluated first: BJLS inside the Java extension's jdtls (dropped)
 

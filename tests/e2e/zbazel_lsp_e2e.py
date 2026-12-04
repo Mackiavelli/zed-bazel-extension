@@ -147,13 +147,37 @@ def main():
     if not any("platform.extra" in s for s in shown(msgs)):
         failures.append(f"new project not reported: {shown(msgs)}")
 
+    # A syntax error in the platform BUILD file: the sync fails analysis for
+    # platform and orders, and must keep both projects instead of removing them.
+    platform_build = ws / "platform/BUILD.bazel"
+    original = platform_build.read_text()
+    try:
+        platform_build.write_text(original + "\njava_library(name = \"broken\"\n")
+        server.send({"jsonrpc": "2.0", "method": "workspace/didChangeWatchedFiles", "params": {
+            "changes": [{"uri": platform_build.as_uri(), "type": 2}]
+        }})
+        msgs = server.wait_for("sync with a broken BUILD file", lambda m: len(ends(m)) >= 3)
+        print("sync with broken BUILD:", ends(msgs)[2], flush=True)
+        for f in ("platform/.project", "platform/.classpath", "services/orders/.project"):
+            if not (ws / f).is_file():
+                failures.append(f"broken BUILD file removed {f}")
+        if not any("errors" in s for s in shown(msgs)):
+            failures.append(f"no warning about the failed sync: {shown(msgs)}")
+    finally:
+        platform_build.write_text(original)
+    server.send({"jsonrpc": "2.0", "method": "workspace/didChangeWatchedFiles", "params": {
+        "changes": [{"uri": platform_build.as_uri(), "type": 2}]
+    }})
+    msgs = server.wait_for("sync after fixing the BUILD file", lambda m: len(ends(m)) >= 4)
+    print("sync after fix:", ends(msgs)[3], flush=True)
+
     # Removing the package again removes its project.
     (new_pkg / "BUILD.bazel").unlink()
     server.send({"jsonrpc": "2.0", "method": "workspace/didChangeWatchedFiles", "params": {
         "changes": [{"uri": (new_pkg / "BUILD.bazel").as_uri(), "type": 3}]
     }})
-    msgs = server.wait_for("sync after BUILD removal", lambda m: len(ends(m)) >= 3)
-    print("third sync:", ends(msgs)[2], flush=True)
+    msgs = server.wait_for("sync after BUILD removal", lambda m: len(ends(m)) >= 5)
+    print("sync after removal:", ends(msgs)[4], flush=True)
     if (new_pkg / ".project").exists():
         failures.append("project of the removed package is still there")
 
