@@ -284,7 +284,9 @@ them on the next green run.
    `.eclipse/zbazel/sync.log`.
 
 Known limits, to revisit if they matter in the real monorepo: new projects
-may need a language-server restart (see the CI experiment); generated sources
+need a jdtls restart (checked in CI: jdtls 1.63 registers watchers for
+`.project`/`.classpath` but only imports projects at startup; zbazel shows a
+notification); generated sources
 (annotation processors other than Lombok) are not attached yet; the
 runtime classpath (debugging) isn't modelled; jdtls's project scan has a
 depth limit, so very deep packages may need checking.

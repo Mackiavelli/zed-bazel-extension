@@ -380,8 +380,8 @@ fn run_sync(client: &Client, session: &Session, syncer: &dyn Syncer, timing: Tim
                 client.show(
                     MSG_INFO,
                     &format!(
-                        "New Java projects: {}. If jdtls doesn't show them, restart it \
-                         (`editor: restart language server`).",
+                        "New Java projects: {}. jdtls loads new projects on start: restart it \
+                         (`editor: restart language server`) to use them.",
                         r.added.join(", ")
                     ),
                 );
@@ -835,7 +835,7 @@ mod tests {
             .contains("use project view for Java"));
         std::thread::sleep(Duration::from_millis(300));
         assert_eq!(server.calls(), 0);
-        server.stop();
+        assert_eq!(server.stop().0, ExitCode::SUCCESS);
     }
 
     #[test]
@@ -852,7 +852,7 @@ mod tests {
         server.send(json!({"jsonrpc":"2.0","method":"initialized","params":{}}));
         std::thread::sleep(Duration::from_millis(300));
         assert_eq!(server.calls(), 0);
-        server.stop();
+        assert_eq!(server.stop().0, ExitCode::SUCCESS);
     }
 
     #[test]
