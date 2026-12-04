@@ -229,7 +229,8 @@ extension. The extension downloads the matching `zbazel` and updates the
 
 **Releasing** (maintainers): set the same version in `extension.toml`,
 `Cargo.toml` and `tools/zbazel/Cargo.toml`, merge to `main`, then push a tag
-`vX.Y.Z`. The Release workflow checks the versions, builds `zbazel` for
+`vX.Y.Z` (or create a release with the new tag `vX.Y.Z` on `main` on
+GitHub's releases page). The Release workflow checks the versions, builds `zbazel` for
 Linux (x86_64, arm64; static) and macOS (arm64, x86_64), and publishes them
 with SHA-256 checksums.
 

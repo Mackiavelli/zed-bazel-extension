@@ -1,7 +1,8 @@
 name: Release
 
 # Push a tag vX.Y.Z (equal to the version in extension.toml and both
-# Cargo.toml files) to publish zbazel binaries. The extension of the same
+# Cargo.toml files), or create the release with a new tag vX.Y.Z on GitHub's
+# releases page, to publish zbazel binaries. The extension of the same
 # version downloads them from this release.
 on:
   push:
@@ -101,5 +102,10 @@ jobs:
 
           Licensed under GPL-3.0-only.
           NOTES
-          gh release create "$GITHUB_REF_NAME" dist/* \
-            --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --notes-file notes.md --verify-tag
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            # Created by hand on GitHub (which also created the tag): attach the binaries.
+            gh release upload "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" dist/* \
+              --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --notes-file notes.md --verify-tag
+          fi
