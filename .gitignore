@@ -4,3 +4,4 @@
 /tools/query-tests/target/
 
 /target/
+__pycache__/
