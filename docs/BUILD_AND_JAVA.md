@@ -21,6 +21,8 @@ including its `java-lsp-proxy`), and `salesforce/bazel-eclipse`
 | Repo layout | One monorepo, **opened whole** in Zed; platform library in the same repo | Case A in §3: Ctrl+click into the platform's real source **is achievable** |
 | Cache | **Local only**, one cache shared by all git worktrees | No Build-without-the-Bytes problems (§1.2 doesn't apply). Each worktree still has its own output base and Bazel server, so analysis isn't shared, but action outputs are, through the shared cache |
 | Lombok | Used | Supported: the Java extension adds `-javaagent:lombok.jar` to jdtls in every launch mode, including a pinned `jdtls_home`. Point `lsp.jdtls.settings.lombok_jar` at the project's Lombok version |
+| Bazel | **9.3.1** (bzlmod only; WORKSPACE support is gone in 9) | See §0.1: BJLS fits (it ships aspect templates for Bazel 8/9); `--trim_test_configuration` is on by default, so single-test runs are cheap |
+| Tests | **JUnit 4 and JUnit 5** | See §0.2: filter syntax depends on the test runner per target |
 | OS | **Linux first**, macOS later | Build and test Linux x86_64/arm64 first; keep paths and shell usage POSIX; no Windows |
 
 What follows from "whole monorepo + shared cache across worktrees":
@@ -48,6 +50,53 @@ What follows from "whole monorepo + shared cache across worktrees":
   be done with Zed started from the app menu.
 - **Memory:** each open worktree means one Bazel server + one jdtls.
   Plan for this when several worktrees are open at once.
+
+### 0.1 Bazel 9 specifics
+
+- **BJLS compatibility.** BJLS (June 2026) bundles recent IntelliJ aspects
+  with explicit `bazel8OrAbove`/`bazel9OrAbove` template switches, and its
+  aspect import is built with Bazel 8.1.1. Bazel 9 is an intended target.
+  The prototype confirms it on 9.3.1. The remaining BJLS risk is still the
+  **jdtls version pin** (built against jdtls 1.45; see §2.2).
+- **bzlmod only.** External repositories have canonical names with `+`
+  (e.g. `rules_jvm_external++maven+maven`). `bazel-ls` must parse
+  apparent vs. canonical labels and use `bazel mod dump_repo_mapping` for
+  navigation in BUILD files.
+- **Java rules live in `rules_java`** (`load("@rules_java//java:defs.bzl", …)`).
+  Our BUILD-file features treat `java_test`, `java_library` etc. by rule
+  name, macros included, regardless of the load.
+- **Test flags are cheap.** `--trim_test_configuration` is on by default, so
+  `--test_filter`, `--test_arg` and `--java_debug` don't discard the analysis
+  cache.
+- **Available and used:** `query --query_file`, `cquery --output=starlark`
+  (runtime classpath for debugging), `--build_event_json_file`, `--disk_cache`.
+  Keep `--incompatible_strict_action_env` set explicitly for cross-worktree
+  cache hits.
+- **macOS later:** Bazel 9 is native on Apple silicon, so nothing special.
+
+### 0.2 JUnit 4 and JUnit 5
+
+The **gutter buttons already cover both**: the Java extension matches any
+annotation whose name ends in `Test` (`@Test` from either version,
+`@ParameterizedTest`, `@RepeatedTest`), including nested classes. That JUnit 5
+`@Nested` classes produce `java-test-*-nested` tags with the outer class
+captured needs verifying.
+
+The **difference is in running the test**. `--test_filter` only sets
+`TESTBRIDGE_TEST_ONLY`, and the *test runner* decides what it means:
+
+| Runner on the target | Filter `zbazel` produces |
+|---|---|
+| Bazel's built-in runner (`java_test`, JUnit 4) | regex on `Class#method`: `com.foo.FooTest#testBar($\|\[)` (anchored, allows `[0]` for Parameterized); class: `com.foo.FooTest#` |
+| contrib_rules_jvm `java_junit5_test` / `java_test_suite` (JUnit 5 runner that reads `TESTBRIDGE_TEST_ONLY`) | `com.foo.FooTest#testBar` |
+| JUnit 5 via `ConsoleLauncher` main class (`use_testrunner = False`) | `--test_filter` is **ignored**. Use `--test_arg=--select-method=com.foo.FooTest#testBar` |
+| Nested classes | `Outer$Inner` binary name |
+
+`zbazel` decides per target by inspecting it (`query --output=build` or
+`--output=streamed_jsonproto`: rule kind, `use_testrunner`, `main_class`,
+generating macro) and reads a small repo config file mapping custom macros to
+a filter style. Test results: the built-in and contrib runners write JUnit
+XML to `XML_OUTPUT_FILE`, which gives per-method failure diagnostics.
 
 ---
 
@@ -367,5 +416,8 @@ Run against a slice of your real monorepo: one microservice + platform.
 2. Other annotation processors besides Lombok (Dagger, MapStruct,
    AutoValue, Immutables…)? These are refreshed by Bazel, not live.
 3. Do teams already have **`.bazelproject` files** from IntelliJ?
-4. Bazel version, and bzlmod (`MODULE.bazel`) or `WORKSPACE`?
-5. JUnit 4, JUnit 5, or both?
+4. How is **JUnit 5** run: contrib_rules_jvm (`java_junit5_test` /
+   `java_test_suite`), a custom macro/runner, or `ConsoleLauncher`? One
+   JUnit 5 test target's BUILD definition answers this.
+5. Is `rules_jvm_external` used, and with `fetch_sources = True` (for
+   navigation into third-party sources)?
