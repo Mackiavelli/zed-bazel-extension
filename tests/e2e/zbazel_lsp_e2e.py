@@ -109,8 +109,10 @@ def automatic_view_check(ws, zbazel):
             },
         }})
         server.send({"jsonrpc": "2.0", "method": "initialized", "params": {}})
-        server.wait_for("startup", lambda m: any(x.get("method") == "client/registerCapability" for x in m), timeout=60)
         view = ws / ".eclipse/.bazelproject"
+        deadline = time.time() + 60
+        while not view.is_file() and time.time() < deadline:
+            time.sleep(0.5)
         print("automatic view at startup:\n" + view.read_text(), flush=True)
         if "zbazel: automatic project view" not in view.read_text():
             failures.append("no automatic project view was created")
