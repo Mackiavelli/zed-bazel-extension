@@ -21,6 +21,8 @@ including its `java-lsp-proxy`), and `salesforce/bazel-eclipse`
 | Repo layout | One monorepo, **opened whole** in Zed; platform library in the same repo | Case A in §3: Ctrl+click into the platform's real source **is achievable** |
 | Cache | **Local only**, one cache shared by all git worktrees | No Build-without-the-Bytes problems (§1.2 doesn't apply). Each worktree still has its own output base and Bazel server, so analysis isn't shared, but action outputs are, through the shared cache |
 | Lombok | Used | Supported: the Java extension adds `-javaagent:lombok.jar` to jdtls in every launch mode, including a pinned `jdtls_home`. Point `lsp.jdtls.settings.lombok_jar` at the project's Lombok version |
+| Bazel | **Bazel 3.x is the minimum** (WORKSPACE, no bzlmod) | See §0.1: **the current Salesforce plugin (BJLS) is not usable**. Our own Bazel-3-compatible aspect + generated Eclipse projects become the main path |
+| Tests | **JUnit 4 and JUnit 5** | See §0.2: filter syntax depends on the test runner per target |
 | OS | **Linux first**, macOS later | Build and test Linux x86_64/arm64 first; keep paths and shell usage POSIX; no Windows |
 
 What follows from "whole monorepo + shared cache across worktrees":
@@ -48,6 +50,91 @@ What follows from "whole monorepo + shared cache across worktrees":
   be done with Zed started from the app menu.
 - **Memory:** each open worktree means one Bazel server + one jdtls.
   Plan for this when several worktrees are open at once.
+
+### 0.1 Bazel 3: what changes
+
+Verified from the BJLS source (June 2026): it bundles the **2025 IntelliJ
+aspects** (templated only for "Bazel 8+ / 9+"), gates `query --query_file`
+on Bazel ≥ 6.2, and its aspect import is built with Bazel 8.1.1. Current
+IntelliJ aspects use Starlark APIs that Bazel 3 doesn't have. **Current BJLS
+is not an option on Bazel 3.** Older BJLS/BEF releases from the Bazel 3–4 era
+would tie us to equally old jdtls versions, so they are not recommended either.
+
+**New main path for Java (was the fallback):**
+
+1. **Our own small aspect**, written for the Bazel 3 Starlark API and using
+   feature detection (`hasattr`) so it also runs on newer Bazel. Per
+   `java_*` target it writes a JSON file with: source dirs/files, output
+   jars (class jar, ijar, source jar), generated-source jar (annotation
+   processing), deps labels, compile classpath and runtime classpath. On
+   Bazel 3 this uses `JavaInfo.outputs.jars`,
+   `JavaInfo.annotation_processing`, `transitive_compile_time_jars`,
+   `transitive_runtime_jars` and `struct.to_json()`. Newer Bazel versions
+   need `json.encode` (Bazel ≥ 4) and `java_outputs`, so the aspect is
+   templated per major version, as BJLS does.
+2. **`bazel-ls` / `zbazel sync` generates Eclipse projects** (`.project`,
+   `.classpath`, `.settings/org.eclipse.jdt.core.prefs`) for the targets
+   or packages in the project view. **Stock jdtls imports Eclipse projects
+   natively**, so there's no jdtls plugin and no jdtls version pinning.
+   - In-view dependencies → `<classpathentry kind="src" path="/platform-core"/>`
+     (a project reference). **This is what makes Ctrl+click open the real
+     platform source.**
+   - Out-of-view dependencies → `kind="lib"` jar + `sourcepath` = its
+     `-src.jar`.
+   - Generated sources → the gensrc jar as a library with source attachment.
+   - JDK level from the Java toolchain → the JRE container (`JavaSE-8`/`-11`)
+     mapped through jdtls `java.configuration.runtimes`. A JDK 8/11 for the
+     project and a JDK 21+ to *run* jdtls must both be installed.
+   - Where the files go: either next to the sources (simplest; gitignore
+     `.project`, `.classpath`, `.settings/`) or in a shadow tree with Eclipse
+     linked folders (no clutter; the prototype must show that jdtls then still
+     reports real `file://` paths).
+3. **jdtls**: the Java extension as is (latest jdtls, Lombok agent). Our
+   extension only injects settings (Maven/Gradle import off, runtimes).
+
+Effort for Java goes from "configure BJLS" to **our own aspect + project
+generator**: a real component (estimate M–L), but it's Bazel-version-
+independent and fully under our control.
+
+**Other Bazel 3 points.** Items marked *(verify)* are from memory and must
+be confirmed on your Bazel version during the prototype. I couldn't run
+Bazel 3 here.
+
+| Topic | Bazel 3 | Effect |
+|---|---|---|
+| `--test_filter` changes discard the analysis cache | Probably yes: `--trim_test_configuration` is **not on by default** before Bazel 6 *(verify: name and availability on 3.x)* | Running a single test may re-analyze. Measure; enable trimming in `.bazelrc` if available and safe |
+| `--incompatible_strict_action_env`, `--disk_cache`, `--build_event_json_file`, `--java_debug` | Available | Cache sharing, BEP diagnostics and test debugging work as designed |
+| `query` (`attr(srcs,…)`, `kind`, `rdeps`) | Available | Owning-target lookup works |
+| `cquery --output=starlark`, `query --query_file` | Not usable *(verify starlark)* | Don't rely on them. Use aspects + plain `query` |
+| WORKSPACE only (no bzlmod) | Yes | External jars from `rules_jvm_external`/`java_import` come from the aspect's classpath; source jars only if `fetch_sources = True` |
+| JDK | Bazel 3 embeds JDK 11, projects typically Java 8/11 | jdtls runs on its own JDK 21+; the project JDK is configured separately |
+| macOS later | Bazel 3 has **no native Apple-silicon build** | Runs under Rosetta 2 on M-series Macs. A note for the macOS phase |
+
+### 0.2 JUnit 4 and JUnit 5
+
+The **gutter buttons already cover both**: the Java extension matches any
+annotation whose name ends in `Test` (`@Test` from either version,
+`@ParameterizedTest`, `@RepeatedTest`), including nested classes. That
+JUnit 5 `@Nested` classes produce `java-test-*-nested` tags with the outer
+class captured needs verifying.
+
+The **difference is in running the test**. `--test_filter` only sets
+`TESTBRIDGE_TEST_ONLY`, and the *test runner* decides what that means:
+
+| Runner on the target | Filter `zbazel` produces |
+|---|---|
+| Bazel's built-in runner (`java_test`, JUnit 4) | regex on `Class#method`: `com.foo.FooTest#testBar($\|\[)` (anchored, but allows `[0]` for Parameterized), class: `com.foo.FooTest#` |
+| A JUnit 5 runner that reads `TESTBRIDGE_TEST_ONLY` (e.g. a custom or contrib runner) | that runner's syntax, usually `com.foo.FooTest#testBar` |
+| JUnit 5 via `ConsoleLauncher` main class (`use_testrunner = False`) | `--test_filter` is **ignored**. Use `--test_arg=--select-method=com.foo.FooTest#testBar` |
+| Nested classes | `Outer$Inner` binary name |
+
+`zbazel` decides per target by inspecting it (`query --output=build`:
+`use_testrunner`, `main_class`, generating macro). It also reads a small repo
+config file that maps macros (e.g. your `junit5_test`) to a filter style.
+Test results: both runners should write JUnit XML to `XML_OUTPUT_FILE`.
+`ConsoleLauncher` doesn't by default, and then Bazel only records
+pass/fail for the whole target. That determines how detailed the failure
+diagnostics can be.
 
 ---
 
@@ -367,5 +454,10 @@ Run against a slice of your real monorepo: one microservice + platform.
 2. Other annotation processors besides Lombok (Dagger, MapStruct,
    AutoValue, Immutables…)? These are refreshed by Bazel, not live.
 3. Do teams already have **`.bazelproject` files** from IntelliJ?
-4. Bazel version, and bzlmod (`MODULE.bazel`) or `WORKSPACE`?
-5. JUnit 4, JUnit 5, or both?
+5. How do you run **JUnit 5** on Bazel 3: a custom macro/runner (which one), or
+   `ConsoleLauncher` as `main_class`? Please share one JUnit 5 test target's
+   BUILD definition.
+6. Exact Bazel version (3.x), Java language level, and is `rules_jvm_external`
+   used (with `fetch_sources`)?
+7. Would upgrading Bazel be on the table later? Many things get simpler from
+   Bazel 6, but the design doesn't depend on it.
