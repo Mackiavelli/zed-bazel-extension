@@ -337,6 +337,12 @@ def main():
                             print("  " + lines[j][:500])
                 if len(shown) > 400:
                     break
+        bjls_log = tmp / "data/.metadata/.plugins/com.salesforce.bazel.eclipse.jdtls/eclipse.log"
+        if bjls_log.exists():
+            lines = bjls_log.read_text(errors="replace").splitlines()
+            print(f"\nBazel JDT Language Server log ({len(lines)} lines, last 150):", flush=True)
+            for line in lines[-150:]:
+                print("  " + line[:700])
         print("\nFAILED:\n  " + "\n  ".join(failures), flush=True)
         print("\nLast jdtls log lines:\n  " + "\n  ".join(m[:300] for m in client.log[-40:]))
         sys.exit(1)
