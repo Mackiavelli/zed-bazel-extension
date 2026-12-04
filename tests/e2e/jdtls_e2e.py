@@ -324,6 +324,19 @@ def main():
         ]
         if bazel_lines:
             print("\nBazel / importer errors:\n  " + "\n  ".join(bazel_lines[:80]), flush=True)
+        internal = tmp / "data" / ".metadata" / ".log"
+        if internal.exists():
+            lines = internal.read_text(errors="replace").splitlines()
+            print(f"\njdtls workspace log ({len(lines)} lines), errors and context:", flush=True)
+            shown = set()
+            for i, line in enumerate(lines):
+                if re.search(r"!ENTRY .* (ERROR|4) |ERROR|Caused by|aspect|bazel", line, re.I):
+                    for j in range(max(0, i - 1), min(len(lines), i + 4)):
+                        if j not in shown:
+                            shown.add(j)
+                            print("  " + lines[j][:500])
+                if len(shown) > 400:
+                    break
         print("\nFAILED:\n  " + "\n  ".join(failures), flush=True)
         print("\nLast jdtls log lines:\n  " + "\n  ".join(m[:300] for m in client.log[-40:]))
         sys.exit(1)
