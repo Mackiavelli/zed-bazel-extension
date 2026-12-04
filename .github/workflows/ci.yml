@@ -172,8 +172,8 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/jdtls"
           base="https://download.eclipse.org/jdtls/milestones/$JDTLS_VERSION"
-          curl -fsSL "$base/$(curl -fsSL "$base/latest.txt")" | tar xz -C "$RUNNER_TEMP/jdtls"
-          curl -fsSL -o "$RUNNER_TEMP/lombok.jar" \
+          curl -fsSL --retry 6 --retry-all-errors --retry-delay 15 "$base/$(curl -fsSL --retry 6 --retry-all-errors --retry-delay 15 "$base/latest.txt")" | tar xz -C "$RUNNER_TEMP/jdtls"
+          curl -fsSL --retry 6 --retry-all-errors --retry-delay 15 -o "$RUNNER_TEMP/lombok.jar" \
             "https://repo1.maven.org/maven2/org/projectlombok/lombok/$LOMBOK_VERSION/lombok-$LOMBOK_VERSION.jar"
       - name: Download java-lsp-proxy (Zed's Java extension runs jdtls behind it)
         env:
@@ -182,7 +182,7 @@ jobs:
           tag=$(gh api repos/zed-extensions/java/releases/latest --jq .tag_name)
           echo "Java extension release $tag"
           mkdir -p "$RUNNER_TEMP/proxy"
-          curl -fsSL "https://github.com/zed-extensions/java/releases/download/$tag/java-lsp-proxy-linux-x86_64.tar.gz" \
+          curl -fsSL --retry 6 --retry-all-errors --retry-delay 15 "https://github.com/zed-extensions/java/releases/download/$tag/java-lsp-proxy-linux-x86_64.tar.gz" \
             | tar xz -C "$RUNNER_TEMP/proxy"
           find "$RUNNER_TEMP/proxy" -type f
       - name: Stock jdtls imports the projects, compiles, and navigates into platform source
