@@ -34,6 +34,8 @@ use crate::{cli_link, init, java, jdtls_link, scope, workspace};
 /// Runs a sync; a trait so tests don't need Bazel.
 pub trait Syncer: Send + Sync {
     fn sync(&self, root: &Path, progress: &dyn Fn(&str)) -> Result<SyncReport, String>;
+    /// Packages to add to an automatic view for files in `packages`.
+    fn java_deps(&self, root: &Path, packages: &[String]) -> Result<Vec<String>, String>;
 }
 
 struct BazelSyncer;
@@ -42,6 +44,10 @@ impl Syncer for BazelSyncer {
     fn sync(&self, root: &Path, progress: &dyn Fn(&str)) -> Result<SyncReport, String> {
         let log = BazelOutput::Log(root.join(java_sync::LOG_FILE));
         java_sync::sync(root, &[], &log, progress)
+    }
+
+    fn java_deps(&self, root: &Path, packages: &[String]) -> Result<Vec<String>, String> {
+        java_sync::java_dep_packages(root, packages)
     }
 }
 
@@ -530,10 +536,14 @@ fn start_auto_sync(
         ViewState::Ready => {
             let _ = tx.send(Event::Trigger);
         }
+        ViewState::Empty if java::is_automatic(&root) => client.log(
+            MSG_INFO,
+            "zbazel: automatic Java project view; it grows with the Java files you open",
+        ),
         ViewState::Empty => client.show(
             MSG_INFO,
-            "Java: choose what to import with the task \"bazel: use project view for Java: …\" \
-             (or `zbazel java init --view <file>`); zbazel then syncs automatically.",
+            "Java: .eclipse/.bazelproject imports nothing. List directories in it, or use the \
+             task \"bazel: use project view for Java: …\"; zbazel then syncs automatically.",
         ),
         ViewState::Missing => {}
     }
@@ -587,6 +597,73 @@ fn tasks_worker(rx: mpsc::Receiver<()>, client: Client, root: PathBuf, debounce:
     }
 }
 
+/// Grows an automatic project view with the packages of opened Java files
+/// and their direct in-repo dependencies, then triggers a sync.
+fn auto_view_worker(
+    rx: mpsc::Receiver<PathBuf>,
+    client: Client,
+    root: PathBuf,
+    syncer: Arc<dyn Syncer>,
+    sync_tx: Sender<Event>,
+    debounce: Duration,
+) {
+    while let Ok(first) = rx.recv() {
+        let mut files = vec![first];
+        while let Ok(f) = rx.recv_timeout(debounce) {
+            files.push(f);
+        }
+        if !java::is_automatic(&root) {
+            continue;
+        }
+        let view = scope::read_project_view(&root, &root.join(java::VIEW_PATH))
+            .map(|v| v.directories)
+            .unwrap_or_default();
+        let mut packages: Vec<String> = files
+            .iter()
+            .filter_map(|f| workspace::find_package_dir(&root, f))
+            .filter_map(|d| {
+                d.strip_prefix(&root)
+                    .ok()
+                    .map(|p| p.to_string_lossy().into_owned())
+            })
+            .filter(|p| {
+                !p.is_empty()
+                    && !view
+                        .iter()
+                        .any(|d| p == d || p.starts_with(&format!("{d}/")))
+            })
+            .collect();
+        packages.sort();
+        packages.dedup();
+        if packages.is_empty() {
+            continue;
+        }
+        let mut wanted = packages.clone();
+        match syncer.java_deps(&root, &packages) {
+            // Main-repository packages only.
+            Ok(deps) => wanted.extend(
+                deps.into_iter()
+                    .filter(|d| !d.contains('@') && !d.contains(':')),
+            ),
+            Err(e) => client.log(MSG_WARNING, &format!("zbazel: {e}")),
+        }
+        match java::add_to_automatic(&root, &wanted) {
+            Ok(added) if !added.is_empty() => {
+                client.log(
+                    MSG_INFO,
+                    &format!(
+                        "zbazel: added to the automatic Java view: {}",
+                        added.join(", ")
+                    ),
+                );
+                let _ = sync_tx.send(Event::Trigger);
+            }
+            Ok(_) => {}
+            Err(e) => client.log(MSG_WARNING, &format!("zbazel: automatic view: {e}")),
+        }
+    }
+}
+
 /// A package or project view was added or removed (the task list changes).
 fn changes_structure(root: &Path, params: &Value) -> bool {
     params
@@ -625,6 +702,7 @@ pub fn run(
     let (tx, rx) = mpsc::channel::<Event>();
     let mut rx = Some(rx);
     let mut tasks_tx: Option<Sender<()>> = None;
+    let mut auto_tx: Option<Sender<PathBuf>> = None;
     let stop = Arc::new(AtomicBool::new(false));
     let mut session = Session::default();
     let mut shutdown_requested = false;
@@ -654,7 +732,7 @@ pub fn run(
                         "capabilities": {
                             // Saves of BUILD files trigger a sync when the
                             // client has no file watchers.
-                            "textDocumentSync": {"openClose": false, "change": 0, "save": {"includeText": false}}
+                            "textDocumentSync": {"openClose": true, "change": 0, "save": {"includeText": false}}
                         },
                         "serverInfo": { "name": "zbazel", "version": env!("CARGO_PKG_VERSION") }
                     }
@@ -681,6 +759,16 @@ pub fn run(
                         std::thread::spawn(move || worker(rx, client, session, syncer, timing));
                     }
                     start_auto_sync(&client, &session, &tx, &stop, timing);
+                    if let Some(root) = session.root.clone() {
+                        let (atx, arx) = mpsc::channel();
+                        auto_tx = Some(atx);
+                        let (client, syncer, sync_tx) =
+                            (client.clone(), syncer.clone(), tx.clone());
+                        let debounce = timing.debounce;
+                        std::thread::spawn(move || {
+                            auto_view_worker(arx, client, root, syncer, sync_tx, debounce)
+                        });
+                    }
                 }
             }
             ("workspace/didChangeWatchedFiles", _) | ("textDocument/didSave", _) => {
@@ -702,6 +790,20 @@ pub fn run(
                 if let (Some(root), Some(ttx)) = (session.root.as_deref(), &tasks_tx) {
                     if changes_structure(root, &params) {
                         let _ = ttx.send(());
+                    }
+                }
+            }
+            ("textDocument/didOpen", _) => {
+                let file = params
+                    .pointer("/textDocument/uri")
+                    .and_then(Value::as_str)
+                    .and_then(uri_to_path);
+                if let (Some(file), Some(atx), Some(root)) = (file, &auto_tx, &session.root) {
+                    let rel_ok = file
+                        .strip_prefix(root)
+                        .is_ok_and(|r| !r.to_string_lossy().starts_with("bazel-"));
+                    if rel_ok && file.extension().is_some_and(|e| e == "java") {
+                        let _ = atx.send(file);
                     }
                 }
             }
@@ -783,6 +885,7 @@ mod tests {
     #[derive(Default)]
     struct FakeSyncer {
         calls: AtomicUsize,
+        queried: Mutex<Vec<String>>,
     }
 
     impl Syncer for FakeSyncer {
@@ -802,6 +905,14 @@ mod tests {
                 build_ok: true,
                 ..Default::default()
             })
+        }
+
+        fn java_deps(&self, _root: &Path, packages: &[String]) -> Result<Vec<String>, String> {
+            self.queried
+                .lock()
+                .unwrap()
+                .extend(packages.iter().cloned());
+            Ok(vec!["platform".into(), "@@maven//".into()])
         }
     }
 
@@ -976,6 +1087,58 @@ mod tests {
         assert_eq!(server.calls(), 4);
         let (code, _) = server.stop();
         assert_eq!(code, ExitCode::SUCCESS);
+    }
+
+    #[test]
+    fn automatic_view_grows_with_opened_java_files() {
+        // Two team views and no personal one: nothing to choose automatically.
+        let root = std::env::temp_dir().join(format!("zbazel-lsp-autoview-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for d in [
+            "services/orders/src/main/java/com/acme",
+            "platform",
+            "tools",
+        ] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        std::fs::write(root.join("MODULE.bazel"), "").unwrap();
+        std::fs::write(root.join("services/orders/BUILD.bazel"), "").unwrap();
+        std::fs::write(root.join("platform/BUILD.bazel"), "").unwrap();
+        std::fs::write(root.join("tools/a.bazelproject"), "directories:\n  a\n").unwrap();
+        std::fs::write(root.join("tools/b.bazelproject"), "directories:\n  b\n").unwrap();
+
+        let mut server = Server::start();
+        server.initialize(&root);
+        server.out.wait_for("registration", |m| {
+            !methods(m, "client/registerCapability").is_empty()
+        });
+        assert!(java::is_automatic(&root));
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(
+            server.calls(),
+            0,
+            "empty automatic view: nothing to sync yet"
+        );
+
+        let file = root.join("services/orders/src/main/java/com/acme/OrderService.java");
+        std::fs::write(&file, "package com.acme;").unwrap();
+        for f in [&file, &root.join("services/orders/BUILD.bazel")] {
+            server.send(json!({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{
+                "textDocument": {"uri": format!("file://{}", f.display()), "languageId": "java", "version": 1, "text": ""}}}));
+        }
+        server.out.wait_for("sync", |m| progress_ends(m) >= 1);
+        assert_eq!(*server.syncer.queried.lock().unwrap(), ["services/orders"]);
+        let view = scope::read_project_view(&root, &root.join(java::VIEW_PATH)).unwrap();
+        assert_eq!(view.directories, ["platform", "services/orders"]);
+
+        // A file in a package that is already covered changes nothing.
+        let platform_file = root.join("platform/Money.java");
+        std::fs::write(&platform_file, "").unwrap();
+        server.send(json!({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{
+            "textDocument": {"uri": format!("file://{}", platform_file.display()), "languageId": "java", "version": 1, "text": ""}}}));
+        std::thread::sleep(Duration::from_millis(400));
+        assert_eq!(server.syncer.queried.lock().unwrap().len(), 1);
+        assert_eq!(server.stop().0, ExitCode::SUCCESS);
     }
 
     #[test]

@@ -749,6 +749,50 @@ fn previous_projects(root: &Path) -> BTreeSet<String> {
         .collect()
 }
 
+/// Main-repository packages of the Java targets that the targets of
+/// `packages` depend on directly (and those packages themselves), from
+/// `bazel query`. Bazel's messages go to the sync log.
+pub fn java_dep_packages(root: &Path, packages: &[String]) -> Result<Vec<String>, String> {
+    if packages.is_empty() {
+        return Ok(Vec::new());
+    }
+    let set: Vec<String> = packages.iter().map(|p| format!("//{p}:all")).collect();
+    let expr = format!("kind(java, deps(set({}), 1))", set.join(" "));
+    let log_path = root.join(LOG_FILE);
+    if let Some(dir) = log_path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let log = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log_path)
+        .map_err(|e| format!("{}: {e}", log_path.display()))?;
+    let out = Command::new(crate::bazel_binary())
+        .current_dir(root)
+        .args([
+            "query",
+            "--keep_going",
+            "--noimplicit_deps",
+            "--notool_deps",
+            "--output=package",
+            &expr,
+        ])
+        .stdin(Stdio::null())
+        .stderr(Stdio::from(log))
+        .output()
+        .map_err(|e| format!("could not start Bazel: {e}"))?;
+    // Exit code 3 = partial result (--keep_going): still useful.
+    if !out.status.success() && out.status.code() != Some(3) {
+        return Err(format!("bazel query failed; see {LOG_FILE}"));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('@'))
+        .map(str::to_string)
+        .collect())
+}
+
 /// Syncs the workspace at `root`:
 /// 1. analysis of the project view with the aspect (writes only the small
 ///    JSON files, so code being edited in the view never fails the sync);

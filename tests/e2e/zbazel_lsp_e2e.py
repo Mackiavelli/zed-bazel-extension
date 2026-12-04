@@ -87,6 +87,58 @@ def shown(messages):
     return [m["params"]["message"] for m in messages if m.get("method") == "window/showMessage"]
 
 
+def automatic_view_check(ws, zbazel):
+    """No project view can be chosen (the team view is hidden): opening a
+    service file must import the service and the platform library it depends
+    on, as source projects, without any command."""
+    failures = []
+    team_view = ws / "tools/ide/orders.bazelproject"
+    hidden = team_view.with_suffix(".hidden")
+    team_view.rename(hidden)
+    (ws / ".eclipse/.bazelproject").unlink(missing_ok=True)
+    for f in ("platform/.project", "services/orders/.project"):
+        (ws / f).unlink(missing_ok=True)
+    try:
+        server = Server([zbazel, "lsp"], ws)
+        server.send({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "processId": None,
+            "rootUri": ws.as_uri(),
+            "capabilities": {
+                "window": {"workDoneProgress": True},
+                "workspace": {"didChangeWatchedFiles": {"dynamicRegistration": True}},
+            },
+        }})
+        server.send({"jsonrpc": "2.0", "method": "initialized", "params": {}})
+        server.wait_for("startup", lambda m: any(x.get("method") == "client/registerCapability" for x in m), timeout=60)
+        view = ws / ".eclipse/.bazelproject"
+        print("automatic view at startup:\n" + view.read_text(), flush=True)
+        if "zbazel: automatic project view" not in view.read_text():
+            failures.append("no automatic project view was created")
+
+        service = ws / "services/orders/src/main/java/com/acme/orders/OrderService.java"
+        server.send({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {
+            "uri": service.as_uri(), "languageId": "java", "version": 1, "text": service.read_text()}}})
+        msgs = server.wait_for("sync of the automatic view", lambda m: len(ends(m)) >= 1)
+        print("automatic view sync:", ends(msgs)[0], flush=True)
+        print("automatic view now:\n" + view.read_text(), flush=True)
+        directories = view.read_text().split("directories:")[1].split("derive_targets")[0].split()
+        for d in ("services/orders", "platform"):
+            if d not in directories:
+                failures.append(f"automatic view lacks {d}: {directories}")
+        classpath = ws / "services/orders/.classpath"
+        if not classpath.is_file() or 'path="/platform"' not in classpath.read_text():
+            failures.append("the service doesn't reference the platform project (source)")
+        server.send({"jsonrpc": "2.0", "id": 2, "method": "shutdown"})
+        server.send({"jsonrpc": "2.0", "method": "exit"})
+        server.proc.wait(timeout=60)
+    finally:
+        hidden.rename(team_view)
+        (ws / ".eclipse/.bazelproject").unlink(missing_ok=True)
+        subprocess.run([zbazel, "java", "init"], cwd=ws, check=True)
+        subprocess.run([zbazel, "java", "sync"], cwd=ws, check=True)
+    return failures
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--workspace", required=True)
@@ -202,13 +254,14 @@ def main():
         failures.append(f"exit code {code}")
 
     shutil.rmtree(new_pkg, ignore_errors=True)
+    failures += automatic_view_check(ws, args.zbazel)
     if failures:
         log = ws / ".eclipse/zbazel/sync.log"
         if log.exists():
             print("\nsync.log (last 60 lines):\n" + "\n".join(log.read_text().splitlines()[-60:]))
         print("\nFAILED:\n  " + "\n  ".join(failures))
         sys.exit(1)
-    print("\nOK: auto sync on startup and on BUILD changes.")
+    print("\nOK: auto sync on startup and on BUILD changes; automatic project view.")
 
 
 if __name__ == "__main__":

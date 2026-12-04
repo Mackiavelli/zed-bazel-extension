@@ -301,6 +301,16 @@ Known limits, to revisit if they matter in the real monorepo: generated sources
 (annotation processors other than Lombok) are not attached yet; the
 runtime classpath (debugging) isn't modelled.
 
+**Choosing the project view without asking.** `.ijwb/.bazelproject`, else
+the only team view, else an automatic view (`# zbazel: automatic project
+view` on line 2 of `.eclipse/.bazelproject`). The language server receives
+`didOpen` for Java files (it is registered for Java); for files whose Bazel
+package isn't covered, it runs `bazel query --output=package
+'kind(java, deps(set(//pkg:all …), 1))'` (`--noimplicit_deps --notool_deps
+--keep_going`), adds the main-repository packages to `directories:` and
+triggers a sync. The root package is never added (it would mean the whole
+repository). Choosing a team view replaces the automatic one.
+
 Robustness rules:
 - **Failed analysis never removes projects.** With `--keep_going`, a package
   whose BUILD file has an error (and every package depending on it) produces

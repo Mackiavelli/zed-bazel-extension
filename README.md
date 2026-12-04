@@ -70,13 +70,19 @@ Setup:
 1. Install Zed's **Java** extension. It needs a recent JDK to run jdtls (see
    its docs; `lsp.jdtls.settings.java_home`). Lombok support is built in.
 2. Open the **monorepo root** in Zed and open a Java file. The project view
-   (the slice of the monorepo to import) is chosen automatically: your
-   `.ijwb/.bazelproject` if you have one, else the repository's only team
-   `.bazelproject`. With several team views, pick one with the task "bazel:
-   use project view for Java: …" (`task: spawn`); switching views later works
-   the same way. The chosen view is recorded in `.eclipse/.bazelproject`
-   (`import <view>`). (Terminal equivalents: `zbazel java init [--view
-   <file>]`, `zbazel java sync`.)
+   (the slice of the monorepo to import) is chosen without asking:
+   - your `.ijwb/.bazelproject`, if you have one;
+   - else the repository's team `.bazelproject`, if there is exactly one;
+   - else an **automatic view**: it starts empty, and each Java file you open
+     adds its Bazel package plus the in-repo packages its targets depend on
+     directly (one `bazel query`), then syncs. Open a service and the platform
+     library it uses comes in as source, so Ctrl+click opens the real files.
+     It never imports the whole monorepo.
+
+   To use a particular team view, run the task "bazel: use project view for
+   Java: …" (`task: spawn`); that ends the automatic mode. The chosen view is
+   recorded in `.eclipse/.bazelproject`. (Terminal equivalents: `zbazel java
+   init [--view <file>]`, `zbazel java sync`.)
 3. Nothing to add to `.gitignore`: the first sync adds the generated files
    (`.project`, `.classpath`, `.settings/`, `.zbazel-out/`, `.eclipse/`) to
    the repository's local `.git/info/exclude`, which is never committed and
@@ -175,10 +181,10 @@ extension from a release tag.
      lists build and test for every subproject. If your repository already
      has a `.zed/tasks.json` that zbazel didn't write, it is left alone and a
      notification explains the choice;
-   - for Java, it picks the project view (your `.ijwb/.bazelproject`, or the
-     repository's only team view) and syncs the Java projects. If there are
-     several team views, a notification asks you to pick one with the task
-     "bazel: use project view for Java: …" (`task: spawn`).
+   - for Java, it picks the project view and syncs the Java projects: your
+     `.ijwb/.bazelproject`, else the repository's only team view, else an
+     **automatic view** that grows with the Java files you open (see
+     [Java support](#java-support-iteration-2)).
 4. Optional: if `~/.local/bin` is on your `PATH`, `zbazel` links itself
    there so you can also use it in a terminal (`zbazel pick build`, …).
 5. Recommended (one-time repository configuration, not required):
