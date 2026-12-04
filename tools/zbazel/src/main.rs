@@ -9,6 +9,7 @@
 mod filter;
 mod init;
 mod java;
+mod java_sync;
 mod lsp;
 mod pick;
 mod scope;
@@ -28,6 +29,9 @@ USAGE:
   zbazel pick build|test [-- <extra bazel flags>]   choose a subproject interactively
   zbazel java init [--view <FILE.bazelproject>] [--force] [--quiet]
                          project view for Java support (.eclipse/.bazelproject)
+  zbazel java sync [-- <extra bazel flags>]
+                         build the view with the zbazel aspect and write Eclipse
+                         projects (.project/.classpath) that jdtls imports
   zbazel lsp             language server for BUILD files (started by Zed)
   zbazel targets --file <PATH> [--tests]
   zbazel init [--dir <PATH>] [--force | --refresh] [--max-subprojects <N>]
@@ -121,10 +125,13 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
         let (sub, rest) = rest
             .split_first()
             .ok_or("usage: zbazel java init [--view <file>] [--force]")?;
+        let opts = parse_options(rest)?;
+        if sub == "sync" {
+            return java_sync::run(opts.dir.as_deref(), &opts.extra);
+        }
         if sub != "init" {
             return Err(format!("zbazel java: unknown command '{sub}'"));
         }
-        let opts = parse_options(rest)?;
         return java::run(
             opts.dir.as_deref(),
             opts.view.as_deref(),
@@ -279,7 +286,7 @@ impl Context {
     }
 }
 
-fn bazel_binary() -> String {
+pub(crate) fn bazel_binary() -> String {
     if let Ok(b) = std::env::var("ZBAZEL_BAZEL") {
         if !b.trim().is_empty() {
             return b;

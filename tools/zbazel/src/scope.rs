@@ -214,20 +214,26 @@ pub fn resolve(root: &Path, scope: &str) -> Result<Vec<String>, String> {
 }
 
 #[derive(Debug, Default)]
-struct ProjectView {
-    directories: Vec<String>,
-    excluded: Vec<String>,
-    targets: Vec<String>,
-    derive_targets: Option<bool>,
+pub struct ProjectView {
+    pub directories: Vec<String>,
+    pub excluded: Vec<String>,
+    pub targets: Vec<String>,
+    pub derive_targets: Option<bool>,
+}
+
+/// Reads a project view, following `import` / `try_import`.
+pub fn read_project_view(root: &Path, file: &Path) -> Result<ProjectView, String> {
+    let mut view = ProjectView::default();
+    let mut seen = BTreeSet::new();
+    parse_view(root, file, &mut view, &mut seen, true)?;
+    Ok(view)
 }
 
 /// Target patterns for a project view, following the IntelliJ format:
 /// `directories` (with `-dir` exclusions), `targets`,
 /// `derive_targets_from_directories` and `import`/`try_import`.
 pub fn project_view_patterns(root: &Path, file: &Path) -> Result<Vec<String>, String> {
-    let mut view = ProjectView::default();
-    let mut seen = BTreeSet::new();
-    parse_view(root, file, &mut view, &mut seen, true)?;
+    let view = read_project_view(root, file)?;
 
     let dir_pattern = |d: &str| {
         let d = d.trim_matches('/');

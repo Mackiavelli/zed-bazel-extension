@@ -1,7 +1,4 @@
 {
-  "bundles": [
-    "<bundle>"
-  ],
   "settings": {
     "java": {
       "import": {
@@ -10,7 +7,14 @@
         },
         "gradle": {
           "enabled": false
-        }
+        },
+        "exclusions": [
+          "**/node_modules/**",
+          "**/.metadata/**",
+          "**/archetype-resources/**",
+          "**/META-INF/maven/**",
+          "**/bazel-*/**"
+        ]
       },
       "configuration": {
         "updateBuildConfiguration": "automatic"

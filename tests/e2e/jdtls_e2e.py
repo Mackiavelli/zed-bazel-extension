@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
-"""End-to-end check of Java support: jdtls + Bazel JDT Language Server.
+"""End-to-end check of Java support: stock jdtls + `zbazel java sync`.
 
-Starts jdtls the way Zed does with this extension (initialization options from
-tests/jdtls-options.json, the Bazel bundles, the Lombok agent) on the sample
-monorepo, then checks what a developer sees in Zed:
+Expects `zbazel java sync` to have run in the workspace (it writes the Eclipse
+projects). Starts unmodified jdtls the way Zed does with this extension
+(initialization options from tests/jdtls-options.json, the Lombok agent) on
+the sample monorepo, then checks what a developer sees in Zed:
 
-1. the Bazel import created projects for the project view's directories,
+1. jdtls imported the generated projects for the project view's packages,
 2. the service file compiles without errors (Bazel classpath + Lombok),
 3. Ctrl+click on a platform class opens platform/.../Money.java (real source),
 4. Ctrl+click on a Lombok-generated getter lands in that same file.
 
 Usage:
-  jdtls_e2e.py --jdtls DIR --bundles DIR --lombok JAR --workspace DIR
+  jdtls_e2e.py --jdtls DIR --lombok JAR --workspace DIR [--log-dir DIR]
 Standard library only.
 """
 
@@ -30,47 +31,6 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 TIMEOUT = int(os.environ.get("E2E_TIMEOUT", "1200"))
-
-
-def bundle_names():
-    """Bundle names, read from src/jdtls.rs so the test can't drift."""
-    source = (REPO / "src/jdtls.rs").read_text()
-    block = source.split("pub const BUNDLE_NAMES")[1].split("];")[0]
-    return re.findall(r'"([^"]+)"', block)
-
-
-def extra_bundles(target_dir):
-    """Downloads the extra bundles listed in src/jdtls.rs (EXTRA_BUNDLES)."""
-    import urllib.request
-
-    source = (REPO / "src/jdtls.rs").read_text()
-    block = source.split("pub const EXTRA_BUNDLES")[1].split("];")[0]
-    files = re.findall(r'file:\s*"([^"]+)"', block)
-    urls = re.findall(r'url:\s*"([^"]+)"', block)
-    assert files and len(files) == len(urls), (files, urls)
-    paths = []
-    for file, url in zip(files, urls):
-        path = Path(target_dir, file)
-        urllib.request.urlretrieve(url, path)
-        paths.append(str(path))
-    return paths
-
-
-def select_bundles(plugins_dir):
-    def version_key(name, prefix):
-        parts = re.split(r"[._-]", name[len(prefix):].removesuffix(".jar"))
-        return [(int(p) if p.isdigit() else 0, p) for p in parts]
-
-    files = os.listdir(plugins_dir)
-    chosen = []
-    for name in bundle_names():
-        prefix = name + "_"
-        matches = [f for f in files if f.startswith(prefix) and f.endswith(".jar")]
-        if not matches:
-            sys.exit(f"bundle {name} not found in {plugins_dir}")
-        best = max(matches, key=lambda f: version_key(f, prefix))
-        chosen.append(str(Path(plugins_dir, best).resolve()))
-    return chosen
 
 
 class Client:
@@ -198,7 +158,6 @@ def position_of(text, needle, occurrence=1):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--jdtls", required=True, help="unpacked jdt-language-server directory")
-    ap.add_argument("--bundles", required=True, help="p2 repository plugins/ directory")
     ap.add_argument("--lombok", required=True, help="lombok.jar used as javaagent")
     ap.add_argument("--workspace", required=True, help="Bazel workspace (sample monorepo)")
     ap.add_argument("--log-dir", help="where to keep jdtls messages and its workspace log")
@@ -207,11 +166,8 @@ def main():
     workspace = Path(args.workspace).resolve()
     options = json.loads((REPO / "tests/jdtls-options.json").read_text())
     tmp = Path(tempfile.mkdtemp(prefix="jdtls-e2e-"))
-    # Same order as the extension: extra dependencies first.
-    options["bundles"] = extra_bundles(tmp) + select_bundles(args.bundles)
     options["workspaceFolders"] = [uri(workspace)]
     options["extendedClientCapabilities"] = {"classFileContentsSupport": True}
-    print("bundles:\n  " + "\n  ".join(options["bundles"]), flush=True)
 
     config = tmp / "config"
     shutil.copytree(Path(args.jdtls) / "config_linux", config)
@@ -248,8 +204,6 @@ def main():
     client.wait_for(
         lambda: any(s.get("type") == "ServiceReady" for s in client.statuses), "ServiceReady"
     )
-    if any("Failed to load extension bundles" in m for m in client.log):
-        sys.exit("FAILED: jdtls could not load the Bazel JDT Language Server bundles (see trace above)")
     status = client.request("java/buildWorkspace", True)
     print(f"buildWorkspace: {status}", flush=True)
 
@@ -314,16 +268,10 @@ def main():
             shutil.copy(internal, log_dir / "jdtls-workspace.log")
 
     if failures:
-        # Bazel's own output (BJLS runs Bazel for the aspects) is what explains
-        # classpath problems.
-        bazel_lines = [
-            line
-            for m in client.log
-            for line in m.splitlines()
-            if re.search(r"ERROR:|error:|FAILED|Exception|aspect", line)
-        ]
-        if bazel_lines:
-            print("\nBazel / importer errors:\n  " + "\n  ".join(bazel_lines[:80]), flush=True)
+        for classpath in sorted(workspace.glob("**/.classpath")):
+            if "bazel-" in str(classpath.relative_to(workspace)):
+                continue
+            print(f"\n{classpath.relative_to(workspace)}:\n{classpath.read_text()}", flush=True)
         internal = tmp / "data" / ".metadata" / ".log"
         if internal.exists():
             lines = internal.read_text(errors="replace").splitlines()
@@ -337,16 +285,10 @@ def main():
                             print("  " + lines[j][:500])
                 if len(shown) > 400:
                     break
-        bjls_log = tmp / "data/.metadata/.plugins/com.salesforce.bazel.eclipse.jdtls/eclipse.log"
-        if bjls_log.exists():
-            lines = bjls_log.read_text(errors="replace").splitlines()
-            print(f"\nBazel JDT Language Server log ({len(lines)} lines, last 150):", flush=True)
-            for line in lines[-150:]:
-                print("  " + line[:700])
         print("\nFAILED:\n  " + "\n  ".join(failures), flush=True)
         print("\nLast jdtls log lines:\n  " + "\n  ".join(m[:300] for m in client.log[-40:]))
         sys.exit(1)
-    print("\nOK: Bazel import, no errors, Ctrl+click into platform source (incl. Lombok).")
+    print("\nOK: generated projects imported, no errors, Ctrl+click into platform source (incl. Lombok).")
 
 
 if __name__ == "__main__":

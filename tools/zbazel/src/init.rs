@@ -120,6 +120,11 @@ const TASKS: &[Task] = &[
         tags: &[],
     },
     Task {
+        label: "bazel: sync Java projects (for jdtls)",
+        args: &["java", "sync"],
+        tags: &[],
+    },
+    Task {
         label: "bazel: refresh subproject list",
         args: &["init", "--refresh"],
         tags: &[],
