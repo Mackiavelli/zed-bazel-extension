@@ -1,0 +1,17 @@
+[package]
+name = "zed_bazel"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "Apache-2.0"
+
+[lib]
+path = "src/lib.rs"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+zed_extension_api = "0.7.0"
+
+[workspace]
+# The native helpers are separate crates (built for the host, not WebAssembly).
+exclude = ["tools/zbazel", "tools/query-tests"]

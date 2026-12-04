@@ -2,15 +2,14 @@
 name = "zbazel"
 version = "0.1.0"
 edition = "2021"
-description = "Bazel helper for Zed tasks: resolves the owning target of a file and runs build/test/run with test filters."
+description = "Bazel helper for Zed: tasks (owning target, test filters, scopes), Java project view setup and a minimal language server."
 license = "Apache-2.0"
 publish = false
 
 [dependencies]
+serde_json = "1"
 
 [[bin]]
 name = "zbazel"
 path = "src/main.rs"
 
-[dev-dependencies]
-serde_json = "1"

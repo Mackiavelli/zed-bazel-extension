@@ -9,3 +9,21 @@ repository = "https://github.com/mackiavelli/zed-bazel-extension"
 [grammars.starlark]
 repository = "https://github.com/tree-sitter-grammars/tree-sitter-starlark"
 rev = "5654e4512e83f3a3f7dfab3de80715c1e2eea4a4"
+
+# `zbazel lsp`: BUILD/.bzl support. Declaring it also lets this extension pass
+# Bazel settings and bundles to jdtls (Zed's Java extension).
+[language_servers.bazel-ls]
+name = "Bazel (zbazel)"
+languages = ["Bazel"]
+
+# Runs `zbazel java init` to create the Java project view before jdtls imports.
+[[capabilities]]
+kind = "process:exec"
+command = "zbazel"
+args = ["**"]
+
+# Bazel JDT Language Server bundles (salesforce/bazel-eclipse).
+[[capabilities]]
+kind = "download_file"
+host = "opensource.salesforce.com"
+path = ["**"]

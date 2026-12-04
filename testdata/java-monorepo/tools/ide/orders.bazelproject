@@ -1,0 +1,8 @@
+# Team project view for the orders service (IntelliJ format, also read by the
+# Bazel JDT Language Server through Zed).
+directories:
+  platform
+  services/orders
+  third_party/lombok
+
+derive_targets_from_directories: true

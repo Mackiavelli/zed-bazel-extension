@@ -1,0 +1,15 @@
+module(name = "acme_monorepo")
+
+bazel_dep(name = "rules_java", version = "9.9.0")
+bazel_dep(name = "rules_jvm_external", version = "7.2")
+
+maven = use_extension("@rules_jvm_external//:extensions.bzl", "maven")
+maven.install(
+    artifacts = [
+        "junit:junit:4.13.2",
+        "org.projectlombok:lombok:1.18.48",
+    ],
+    fetch_sources = True,
+    repositories = ["https://repo1.maven.org/maven2"],
+)
+use_repo(maven, "maven")

@@ -1,0 +1,5 @@
+common --incompatible_strict_action_env
+build --java_language_version=21 --java_runtime_version=remotejdk_21
+build --tool_java_language_version=21 --tool_java_runtime_version=remotejdk_21
+build --output_groups=+_source_jars
+common --explicit_java_test_deps

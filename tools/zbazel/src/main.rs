@@ -8,6 +8,8 @@
 
 mod filter;
 mod init;
+mod java;
+mod lsp;
 mod pick;
 mod scope;
 mod state;
@@ -24,6 +26,9 @@ zbazel: Bazel helper for Zed tasks
 USAGE:
   zbazel build|test|run [OPTIONS] [-- <extra bazel flags>]
   zbazel pick build|test [-- <extra bazel flags>]   choose a subproject interactively
+  zbazel java init [--view <FILE.bazelproject>] [--force] [--quiet]
+                         project view for Java support (.eclipse/.bazelproject)
+  zbazel lsp             language server for BUILD files (started by Zed)
   zbazel targets --file <PATH> [--tests]
   zbazel init [--dir <PATH>] [--force | --refresh] [--max-subprojects <N>]
                          (default 2000; 0 = no subproject tasks)
@@ -78,6 +83,8 @@ struct Options {
     remember: bool,
     refresh: bool,
     max_subprojects: Option<usize>,
+    view: Option<String>,
+    quiet: bool,
     selector: JavaTestSelector,
     filter_style: Option<FilterStyle>,
     dry_run: bool,
@@ -106,6 +113,24 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
     // `pick` takes a verb before its options.
     if command == "pick" {
         return pick_and_execute(rest);
+    }
+    if command == "lsp" {
+        return lsp::serve();
+    }
+    if command == "java" {
+        let (sub, rest) = rest
+            .split_first()
+            .ok_or("usage: zbazel java init [--view <file>] [--force]")?;
+        if sub != "init" {
+            return Err(format!("zbazel java: unknown command '{sub}'"));
+        }
+        let opts = parse_options(rest)?;
+        return java::run(
+            opts.dir.as_deref(),
+            opts.view.as_deref(),
+            opts.force,
+            opts.quiet,
+        );
     }
     let opts = parse_options(rest)?;
     match command.as_str() {
@@ -168,6 +193,8 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
             "--last" => opts.last = true,
             "--remember" => opts.remember = true,
             "--refresh" => opts.refresh = true,
+            "--view" => opts.view = non_empty(value("--view")?),
+            "--quiet" => opts.quiet = true,
             "--max-subprojects" => {
                 let v = value("--max-subprojects")?;
                 opts.max_subprojects = Some(

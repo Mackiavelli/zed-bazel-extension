@@ -527,6 +527,7 @@ fn init_lists_subprojects_as_tasks() {
         "bazel build: view: tools/ij/orders.bazelproject",
         "bazel: build whole repository (//...)",
         "bazel: refresh subproject list",
+        "bazel: use project view for Java: tools/ij/orders.bazelproject",
     ] {
         assert!(
             labels.contains(&expected.to_string()),
@@ -575,5 +576,26 @@ fn refresh_picks_up_new_subprojects_but_never_overwrites_foreign_files() {
     assert_eq!(
         fs::read_to_string(fx.root.join(".zed/tasks.json")).unwrap(),
         "[]\n"
+    );
+}
+
+#[test]
+fn java_init_imports_the_only_team_view() {
+    let fx = Fixture::new();
+    fx.file(
+        "tools/ide/orders.bazelproject",
+        "directories:\n  services/orders\n",
+    );
+    assert_ok(&fx.zbazel(&["java", "init"]));
+    let view = fs::read_to_string(fx.root.join(".eclipse/.bazelproject")).unwrap();
+    assert!(
+        view.contains("\nimport tools/ide/orders.bazelproject\n"),
+        "{view}"
+    );
+    // Running it again (as the extension does on every jdtls start) keeps it.
+    assert_ok(&fx.zbazel(&["java", "init", "--quiet"]));
+    assert_eq!(
+        fs::read_to_string(fx.root.join(".eclipse/.bazelproject")).unwrap(),
+        view
     );
 }

@@ -115,6 +115,11 @@ const TASKS: &[Task] = &[
         tags: &[],
     },
     Task {
+        label: "bazel: set up Java project view (.eclipse/.bazelproject)",
+        args: &["java", "init"],
+        tags: &[],
+    },
+    Task {
         label: "bazel: refresh subproject list",
         args: &["init", "--refresh"],
         tags: &[],
@@ -185,6 +190,17 @@ pub fn render(subprojects: &[Candidate]) -> String {
             tasks.push(render_task(
                 &format!("bazel {verb}: {}", c.display),
                 &[verb, &scope_arg, "--remember"],
+                &[],
+            ));
+        }
+    }
+    // Choosing the Java project view from the task picker.
+    for c in subprojects {
+        if let Some(view) = c.value.strip_prefix("view:") {
+            let view_arg = format!("--view={view}");
+            tasks.push(render_task(
+                &format!("bazel: use project view for Java: {view}"),
+                &["java", "init", &view_arg],
                 &[],
             ));
         }

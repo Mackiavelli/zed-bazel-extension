@@ -59,6 +59,100 @@ jobs:
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked
 
+  extension:
+    name: Extension code (WebAssembly)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-wasip2
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --locked
+      - run: cargo build --locked --release --target wasm32-wasip2
+
+  java-e2e:
+    name: Java support end-to-end (Bazel 9 + jdtls)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      JDTLS_VERSION: "1.63.0"
+      LOMBOK_VERSION: "1.18.48"
+      SAMPLE: testdata/java-monorepo
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: tools/zbazel
+      - name: Install zbazel
+        run: |
+          cargo install --locked --path tools/zbazel --root "$HOME/.local"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Cache Bazel
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/bazel
+            ~/.cache/bazelisk
+          key: bazel-${{ hashFiles('testdata/java-monorepo/MODULE.bazel', 'testdata/java-monorepo/.bazelversion') }}
+          restore-keys: bazel-
+      - name: Bazel builds and tests the sample monorepo
+        working-directory: ${{ env.SAMPLE }}
+        run: |
+          bazel version
+          bazel test //...
+
+      - name: zbazel runs one test method through the JUnit filter
+        working-directory: ${{ env.SAMPLE }}
+        run: |
+          zbazel test \
+            --file="$PWD/services/orders/src/test/java/com/acme/orders/OrderServiceTest.java" \
+            --java-package=com.acme.orders --outer-class= --class=OrderServiceTest --method=sumsLines
+          xml=bazel-testlogs/services/orders/OrderServiceTest/test.xml
+          grep -o 'testcase [^>]*name="[^"]*"' "$xml"
+          # Exactly the selected method ran (the class has two tests).
+          test "$(grep -c '<testcase' "$xml")" = 1
+          grep -q 'name="sumsLines"' "$xml"
+      - name: zbazel runs the binary of a main class
+        working-directory: ${{ env.SAMPLE }}
+        run: |
+          zbazel run --file="$PWD/services/orders/src/main/java/com/acme/orders/OrdersServer.java" \
+            --java-package=com.acme.orders --class=OrdersServer | tee run.log
+          grep -q 'total: Money(cents=350, currency=EUR)' run.log
+      - name: zbazel java init picks the team project view
+        working-directory: ${{ env.SAMPLE }}
+        run: |
+          zbazel java init
+          cat .eclipse/.bazelproject
+          grep -qx 'import tools/ide/orders.bazelproject' .eclipse/.bazelproject
+
+      - name: Download jdtls, Bazel JDT Language Server bundles and Lombok
+        run: |
+          mkdir -p "$RUNNER_TEMP/jdtls" "$RUNNER_TEMP/bjls"
+          base="https://download.eclipse.org/jdtls/milestones/$JDTLS_VERSION"
+          curl -fsSL "$base/$(curl -fsSL "$base/latest.txt")" | tar xz -C "$RUNNER_TEMP/jdtls"
+          bundles_url=$(grep -oE 'https://opensource.salesforce.com/[^"]+' src/jdtls.rs)
+          curl -fsSL -o "$RUNNER_TEMP/bjls.zip" "$bundles_url"
+          unzip -q "$RUNNER_TEMP/bjls.zip" -d "$RUNNER_TEMP/bjls"
+          ls "$RUNNER_TEMP/bjls/plugins" | grep -E 'salesforce|equinox.event|caffeine|jsr|jansi|protobuf'
+          curl -fsSL -o "$RUNNER_TEMP/lombok.jar" \
+            "https://repo1.maven.org/maven2/org/projectlombok/lombok/$LOMBOK_VERSION/lombok-$LOMBOK_VERSION.jar"
+      - name: jdtls imports via Bazel, compiles, and navigates into platform source
+        run: |
+          python3 tests/e2e/jdtls_e2e.py \
+            --jdtls "$RUNNER_TEMP/jdtls" \
+            --bundles "$RUNNER_TEMP/bjls/plugins" \
+            --lombok "$RUNNER_TEMP/lombok.jar" \
+            --workspace "$SAMPLE"
+
   zed-extension:
     name: Validate and package with zed-extension
     runs-on: ubuntu-latest

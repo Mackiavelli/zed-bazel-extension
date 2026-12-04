@@ -1,0 +1,20 @@
+{
+  "bundles": [
+    "<bundle>"
+  ],
+  "settings": {
+    "java": {
+      "import": {
+        "maven": {
+          "enabled": false
+        },
+        "gradle": {
+          "enabled": false
+        }
+      },
+      "configuration": {
+        "updateBuildConfiguration": "automatic"
+      }
+    }
+  }
+}
