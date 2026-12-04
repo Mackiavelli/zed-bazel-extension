@@ -75,7 +75,7 @@ jobs:
       - run: cargo build --locked --release --target wasm32-wasip2
 
   java-e2e:
-    name: Java support end-to-end (Bazel 9 + jdtls ${{ matrix.jdtls }})
+    name: Java support end-to-end (jdtls ${{ matrix.jdtls }}, ${{ matrix.bundles }} bundles)
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
@@ -84,6 +84,9 @@ jobs:
         # What Zed's Java extension downloads by default (needs Java 25).
         # jdtls 1.45 (the bundles' build target) doesn't start on Java 25.
         jdtls: ["1.63.0"]
+        # published: opensource.salesforce.com (2025-04-08 build)
+        # source: built from salesforce/bazel-eclipse main (newer aspects)
+        bundles: [published, source]
     env:
       JDTLS_VERSION: ${{ matrix.jdtls }}
       LOMBOK_VERSION: "1.18.48"
@@ -93,7 +96,10 @@ jobs:
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "25"
+          # 21 for building the bundles from source (Tycho), 25 (last = default) for jdtls.
+          java-version: |
+            21
+            25
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -144,17 +150,31 @@ jobs:
           cat .eclipse/.bazelproject
           grep -qx 'import tools/ide/orders.bazelproject' .eclipse/.bazelproject
 
-      - name: Download jdtls, Bazel JDT Language Server bundles and Lombok
+      - name: Download jdtls and Lombok
         run: |
           mkdir -p "$RUNNER_TEMP/jdtls" "$RUNNER_TEMP/bjls"
           base="https://download.eclipse.org/jdtls/milestones/$JDTLS_VERSION"
           curl -fsSL "$base/$(curl -fsSL "$base/latest.txt")" | tar xz -C "$RUNNER_TEMP/jdtls"
+          curl -fsSL -o "$RUNNER_TEMP/lombok.jar" \
+            "https://repo1.maven.org/maven2/org/projectlombok/lombok/$LOMBOK_VERSION/lombok-$LOMBOK_VERSION.jar"
+      - name: Download published Bazel JDT Language Server bundles
+        if: matrix.bundles == 'published'
+        run: |
           bundles_url=$(grep -oE 'https://opensource.salesforce.com/[^"]+' src/jdtls.rs)
           curl -fsSL -o "$RUNNER_TEMP/bjls.zip" "$bundles_url"
           unzip -q "$RUNNER_TEMP/bjls.zip" -d "$RUNNER_TEMP/bjls"
-          ls "$RUNNER_TEMP/bjls/plugins" | grep -E 'salesforce|equinox.event|caffeine|jsr|jansi|protobuf'
-          curl -fsSL -o "$RUNNER_TEMP/lombok.jar" \
-            "https://repo1.maven.org/maven2/org/projectlombok/lombok/$LOMBOK_VERSION/lombok-$LOMBOK_VERSION.jar"
+      - name: Build Bazel JDT Language Server bundles from source
+        if: matrix.bundles == 'source'
+        run: |
+          git clone --depth 1 https://github.com/salesforce/bazel-eclipse.git "$RUNNER_TEMP/bazel-eclipse"
+          cd "$RUNNER_TEMP/bazel-eclipse"
+          git log -1 --format='bazel-eclipse %H %cd'
+          (cd bundles/com.salesforce.bazel.sdk/aspects/import && ./import-and-build.sh)
+          # Tycho needs Java 21 for its toolchain; jdtls itself runs on 25.
+          JAVA_HOME="$JAVA_HOME_21_X64" ./mvnw --batch-mode --no-transfer-progress clean verify -DskipTests
+          cp -r releng/p2repository/target/repository/. "$RUNNER_TEMP/bjls/"
+      - name: Bundles under test
+        run: ls "$RUNNER_TEMP/bjls/plugins" | grep -E 'salesforce|equinox.event|caffeine|jsr|jansi|protobuf'
       - name: jdtls imports via Bazel, compiles, and navigates into platform source
         run: |
           python3 tests/e2e/jdtls_e2e.py \
@@ -163,6 +183,15 @@ jobs:
             --lombok "$RUNNER_TEMP/lombok.jar" \
             --workspace "$SAMPLE" \
             --log-dir "$RUNNER_TEMP/jdtls-logs"
+      - name: Show Bazel's error for the aspect build
+        if: failure()
+        working-directory: ${{ env.SAMPLE }}
+        run: |
+          dir=$(ls -d .eclipse/.intellij-aspects/*/ | head -1)
+          echo "aspects in $dir"; ls "$dir"
+          bazel build --keep_going \
+            "--aspects=//${dir%/}:intellij_info_bundled.bzl%intellij_info_aspect" \
+            --output_groups=intellij-info-java,intellij-info-generic //platform //services/orders:orders 2>&1 | tail -60
       - name: Upload jdtls logs
         if: always()
         uses: actions/upload-artifact@v4
