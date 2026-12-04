@@ -1,8 +1,8 @@
 # Bazel for Zed
 
 Bazel support for [Zed](https://zed.dev), aimed at large multi-language
-monorepos with Java as the main language. Status: **iteration 1: running
-Bazel from the editor**. See [docs/ANALYSIS.md](docs/ANALYSIS.md) and
+monorepos with Java as the main language. Status: **iteration 2: Java support from Bazel** (on top of running Bazel
+from the editor). See [docs/ANALYSIS.md](docs/ANALYSIS.md) and
 [docs/BUILD_AND_JAVA.md](docs/BUILD_AND_JAVA.md) for the design and roadmap.
 
 ## What works now
@@ -40,6 +40,55 @@ Bazel from the editor**. See [docs/ANALYSIS.md](docs/ANALYSIS.md) and
 Bazel is always started from the workspace root through your shell, exactly
 like in a terminal. It reuses the same Bazel server, output base, disk cache
 and `.bazelrc`, so nothing is rebuilt because it was started from Zed.
+
+## Java support (iteration 2)
+
+Java files get their classpath from Bazel: imports of Bazel dependencies
+resolve, Lombok works, and Ctrl+click on a class from another project in the
+project view (e.g. the shared platform library) opens its real source file.
+
+How it works: Zed's Java extension runs jdtls. This extension adds the
+[Bazel JDT Language Server](https://github.com/salesforce/bazel-eclipse) bundles
+to it (downloaded on first use) and turns off its Maven/Gradle importers. jdtls
+then imports what `.eclipse/.bazelproject` lists, running Bazel with the
+IntelliJ aspects to compute classpaths, using the same Bazel server and caches
+as your terminal.
+
+Setup:
+
+1. Install Zed's **Java** extension. It needs a recent JDK to run jdtls (see
+   its docs; `lsp.jdtls.settings.java_home`).
+2. Install `zbazel` (below) and pick the slice of the monorepo to import:
+   ```sh
+   zbazel java init                       # uses .ijwb/.bazelproject or the only team view
+   zbazel java init --view tools/ide/orders.bazelproject   # or choose one
+   ```
+   This writes `.eclipse/.bazelproject` with `import <your view>`. Add
+   `.eclipse/` to `.gitignore`. In Zed the same is available as tasks
+   ("bazel: use project view for Java: …"). If you skip this step, the
+   extension runs `zbazel java init` itself before jdtls starts, and it never
+   lets jdtls import the whole repository: without a project view, Bazel
+   support stays off.
+3. Open the **monorepo root** in Zed and open a Java file. The first import
+   runs a Bazel build of the view's targets and can take a while.
+4. Recommended `.bazelrc` entries (also used by the sample in
+   `testdata/java-monorepo`):
+   ```
+   build --output_groups=+_source_jars   # sources for dependencies outside the view
+   common --explicit_java_test_deps       # no implicit JUnit on the classpath
+   ```
+
+The import follows changes to `BUILD` and `MODULE.bazel` files automatically.
+After switching the project view, restart the language server
+(`editor: restart language server`).
+
+Settings (`lsp.bazel-ls.settings.java`): `enabled` (default `true`),
+`bundles_url` (another p2 repository archive), `bundles_dir` (a local
+`plugins/` directory with the bundles, e.g. a mirror without internet).
+
+The end-to-end CI job checks this setup on `testdata/java-monorepo` with Bazel
+9.3.1 and jdtls: import, no errors in a service using the Lombok platform
+library, and Ctrl+click from the service into the platform source.
 
 ## Setup (Linux)
 
@@ -115,7 +164,6 @@ The detailed roadmap is in `docs/BUILD_AND_JAVA.md` §6. Main gaps:
 
 | Missing | Effect today | Planned |
 |---|---|---|
-| Java language support from Bazel (classpath, generated code, Lombok) | jdtls doesn't understand Bazel: red imports for Bazel deps | Iteration 2 (jdtls + Salesforce Bazel plugin, using your `.bazelproject` files) |
 | Build errors and failed tests as diagnostics | Errors only in the terminal (paths are clickable) | Iteration 3 (`bazel-ls` reading Bazel's build event stream) |
 | Automatic install of `zbazel` | `cargo install` by hand, `zbazel init` per worktree | With iteration 2: the extension downloads release binaries |
 | BUILD file intelligence: go to label, label/target completion, hover, find target | Highlighting and outline only | Iteration 3 |
