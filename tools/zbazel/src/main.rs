@@ -1,0 +1,438 @@
+//! zbazel: a small Bazel front end used by Zed tasks.
+//!
+//! It turns editor context (a file, a Java class/method, a target name in a
+//! BUILD file) into a Bazel command line, then replaces itself with Bazel so
+//! output streams straight into Zed's terminal and Ctrl-C reaches Bazel.
+//! Bazel is invoked exactly as from a shell in the workspace root, so it uses
+//! the same server, output base and caches as the command line.
+
+mod filter;
+mod init;
+mod workspace;
+
+use std::path::PathBuf;
+use std::process::{Command, ExitCode, Stdio};
+
+use filter::{FilterStyle, JavaTestSelector};
+
+const USAGE: &str = "\
+zbazel: Bazel helper for Zed tasks
+
+USAGE:
+  zbazel build|test|run [OPTIONS] [-- <extra bazel flags>]
+  zbazel targets --file <PATH> [--tests]
+  zbazel init [--dir <PATH>] [--force]
+
+OPTIONS:
+  --file <PATH>          File the command is about (source file or BUILD file)
+  --target <LABEL>       Explicit target: //pkg:name, @repo//pkg:name, or :name
+                         (relative to the package of --file)
+  --whole-package        Use //pkg:all for the package of --file
+  --java-package <P>     Java package of the test/main class
+  --outer-class <O>      Enclosing class for nested test classes
+  --class <C>            Test or main class (simple name)
+  --method <M>           Test method
+  --filter-style <S>     regex (default) or plain; env ZBAZEL_FILTER_STYLE
+  --dry-run              Print the Bazel command instead of running it
+
+ENVIRONMENT:
+  ZBAZEL_BAZEL           Bazel binary (default: bazel, then bazelisk on PATH)
+";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Verb {
+    Build,
+    Test,
+    Run,
+}
+
+impl Verb {
+    fn as_str(self) -> &'static str {
+        match self {
+            Verb::Build => "build",
+            Verb::Test => "test",
+            Verb::Run => "run",
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+struct Options {
+    file: Option<PathBuf>,
+    target: Option<String>,
+    whole_package: bool,
+    selector: JavaTestSelector,
+    filter_style: Option<FilterStyle>,
+    dry_run: bool,
+    tests_only: bool,
+    force: bool,
+    dir: Option<PathBuf>,
+    extra: Vec<String>,
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match run(args) {
+        Ok(code) => code,
+        Err(message) => {
+            eprintln!("zbazel: {message}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn run(args: Vec<String>) -> Result<ExitCode, String> {
+    let Some((command, rest)) = args.split_first() else {
+        eprint!("{USAGE}");
+        return Ok(ExitCode::from(2));
+    };
+    let opts = parse_options(rest)?;
+    match command.as_str() {
+        "build" => execute(Verb::Build, &opts),
+        "test" => execute(Verb::Test, &opts),
+        "run" => execute(Verb::Run, &opts),
+        "targets" => print_targets(&opts),
+        "init" => init::run(opts.dir.as_deref(), opts.force),
+        "-h" | "--help" | "help" => {
+            print!("{USAGE}");
+            Ok(ExitCode::SUCCESS)
+        }
+        other => Err(format!("unknown command '{other}'\n\n{USAGE}")),
+    }
+}
+
+/// Empty values are treated as absent, because Zed substitutes optional task
+/// variables (`${ZED_CUSTOM_x:}`) with an empty string.
+fn non_empty(value: String) -> Option<String> {
+    let trimmed = value.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
+fn parse_options(args: &[String]) -> Result<Options, String> {
+    let mut opts = Options::default();
+    let mut iter = args.iter().cloned();
+    while let Some(raw) = iter.next() {
+        // Accept both `--opt value` and `--opt=value`. Zed's tasks must use the
+        // `=` form for optional variables: Zed drops arguments that substitute
+        // to an empty string, which would shift the following arguments.
+        let (arg, inline) = match raw.split_once('=') {
+            Some((key, v)) if key.starts_with("--") => (key.to_string(), Some(v.to_string())),
+            _ => (raw.clone(), None),
+        };
+        let mut value = |name: &str| match inline.clone() {
+            Some(v) => Ok(v),
+            None => match iter.next() {
+                Some(v) if v.starts_with("--") => Err(format!("{name} needs a value, got option '{v}'")),
+                Some(v) => Ok(v),
+                None => Err(format!("{name} needs a value")),
+            },
+        };
+        match arg.as_str() {
+            "--" if inline.is_none() => {
+                opts.extra.extend(iter.by_ref());
+                break;
+            }
+            "--file" => opts.file = non_empty(value("--file")?).map(PathBuf::from),
+            "--target" => opts.target = non_empty(value("--target")?),
+            "--whole-package" => opts.whole_package = true,
+            "--java-package" => opts.selector.package = non_empty(value("--java-package")?),
+            "--outer-class" => opts.selector.outer_class = non_empty(value("--outer-class")?),
+            "--class" => opts.selector.class = non_empty(value("--class")?),
+            "--method" => opts.selector.method = non_empty(value("--method")?),
+            "--filter-style" => opts.filter_style = Some(FilterStyle::parse(&value("--filter-style")?)?),
+            "--dry-run" => opts.dry_run = true,
+            "--tests" => opts.tests_only = true,
+            "--force" => opts.force = true,
+            "--dir" => opts.dir = non_empty(value("--dir")?).map(PathBuf::from),
+            "-h" | "--help" => return Err(USAGE.to_string()),
+            other => return Err(format!("unknown option '{other}'")),
+        }
+    }
+    Ok(opts)
+}
+
+/// Where a command runs: workspace root, package of the file, file label.
+struct Context {
+    root: PathBuf,
+    package_dir: Option<PathBuf>,
+    file: Option<PathBuf>,
+}
+
+impl Context {
+    fn new(opts: &Options) -> Result<Self, String> {
+        let file = opts.file.as_deref().map(workspace::absolute);
+        let start = match &file {
+            Some(f) => f.clone(),
+            None => std::env::current_dir().map_err(|e| e.to_string())?,
+        };
+        let root = workspace::find_workspace_root(&start).ok_or_else(|| {
+            format!(
+                "no Bazel workspace (MODULE.bazel / WORKSPACE) found above {}",
+                start.display()
+            )
+        })?;
+        let package_dir = file.as_deref().and_then(|f| workspace::find_package_dir(&root, f));
+        Ok(Self { root, package_dir, file })
+    }
+
+    fn package_label(&self) -> Result<String, String> {
+        let dir = self.package_dir.as_deref().ok_or_else(|| self.no_package())?;
+        Ok(workspace::package_label(&self.root, dir).expect("package is inside the workspace"))
+    }
+
+    fn file_label(&self) -> Result<String, String> {
+        let dir = self.package_dir.as_deref().ok_or_else(|| self.no_package())?;
+        let file = self.file.as_deref().ok_or("--file is required")?;
+        Ok(workspace::file_label(&self.root, dir, file).expect("file is inside its package"))
+    }
+
+    fn no_package(&self) -> String {
+        match &self.file {
+            Some(f) => format!("no BUILD file found above {}", f.display()),
+            None => "--file is required".to_string(),
+        }
+    }
+
+    fn file_is_build_file(&self) -> bool {
+        self.file.as_deref().is_some_and(workspace::is_build_file)
+    }
+}
+
+fn bazel_binary() -> String {
+    if let Ok(b) = std::env::var("ZBAZEL_BAZEL") {
+        if !b.trim().is_empty() {
+            return b;
+        }
+    }
+    for candidate in ["bazel", "bazelisk"] {
+        if which(candidate).is_some() {
+            return candidate.to_string();
+        }
+    }
+    "bazel".to_string()
+}
+
+fn which(binary: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .map(|dir| dir.join(binary))
+        .find(|candidate| candidate.is_file())
+}
+
+/// Runs `bazel query --output=label <expr>` in the workspace root. Progress
+/// and errors go to the terminal; labels are returned.
+fn query(ctx: &Context, expr: &str) -> Result<Vec<String>, String> {
+    let output = Command::new(bazel_binary())
+        .current_dir(&ctx.root)
+        .args(["query", "--output=label", expr])
+        .stdin(Stdio::null())
+        .stderr(Stdio::inherit())
+        .output()
+        .map_err(|e| format!("could not start Bazel: {e}"))?;
+    if !output.status.success() {
+        return Err(format!("bazel query failed: {expr}"));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(str::to_string)
+        .collect())
+}
+
+fn quote(label: &str) -> String {
+    format!("\"{label}\"")
+}
+
+/// Targets that have the file directly in their sources (same package).
+fn owning_targets(ctx: &Context, tests_only: bool) -> Result<Vec<String>, String> {
+    let file = quote(&ctx.file_label()?);
+    let direct = if tests_only {
+        format!("tests(same_pkg_direct_rdeps({file}))")
+    } else {
+        format!("kind(rule, same_pkg_direct_rdeps({file}))")
+    };
+    let mut targets = query(ctx, &direct)?;
+    if targets.is_empty() && tests_only {
+        // e.g. a test helper compiled into a library that the tests depend on
+        let pkg = ctx.package_label()?;
+        targets = query(ctx, &format!("tests(rdeps({pkg}:*, {file}))"))?;
+    }
+    Ok(targets)
+}
+
+fn binary_targets(ctx: &Context, selector: &JavaTestSelector) -> Result<Vec<String>, String> {
+    let pkg = ctx.package_label()?;
+    if let Some(main_class) = selector.binary_class_name() {
+        let expr = format!(
+            "kind(\".*_binary rule\", attr(main_class, \"^{}$\", {pkg}:*))",
+            filter::regex_escape(&main_class)
+        );
+        let found = query(ctx, &expr)?;
+        if !found.is_empty() {
+            return Ok(found);
+        }
+    }
+    let file = quote(&ctx.file_label()?);
+    query(ctx, &format!("kind(\".*_binary rule\", rdeps({pkg}:*, {file}))"))
+}
+
+fn resolve_targets(verb: Verb, ctx: &Context, opts: &Options) -> Result<Vec<String>, String> {
+    if let Some(target) = &opts.target {
+        if target.starts_with("//") || target.starts_with('@') {
+            return Ok(vec![target.clone()]);
+        }
+        if let Some(name) = target.strip_prefix(':') {
+            return Ok(vec![format!("{}:{name}", ctx.package_label()?)]);
+        }
+        return Err(format!("--target must be //pkg:name, @repo//pkg:name or :name, got '{target}'"));
+    }
+    if opts.whole_package || ctx.file_is_build_file() {
+        return Ok(vec![format!("{}:all", ctx.package_label()?)]);
+    }
+    let targets = match verb {
+        Verb::Test => owning_targets(ctx, true)?,
+        Verb::Build => owning_targets(ctx, false)?,
+        Verb::Run => binary_targets(ctx, &opts.selector)?,
+    };
+    if targets.is_empty() {
+        let what = match verb {
+            Verb::Test => "test target",
+            Verb::Build => "target",
+            Verb::Run => "binary target",
+        };
+        return Err(format!("no {what} found for {}", ctx.file_label()?));
+    }
+    if verb == Verb::Run && targets.len() > 1 {
+        return Err(format!(
+            "several binaries match; pick one with --target:\n  {}",
+            targets.join("\n  ")
+        ));
+    }
+    Ok(targets)
+}
+
+fn filter_style(opts: &Options) -> Result<FilterStyle, String> {
+    if let Some(style) = opts.filter_style {
+        return Ok(style);
+    }
+    match std::env::var("ZBAZEL_FILTER_STYLE") {
+        Ok(s) if !s.trim().is_empty() => FilterStyle::parse(s.trim()),
+        _ => Ok(FilterStyle::Regex),
+    }
+}
+
+fn bazel_args(verb: Verb, targets: &[String], opts: &Options) -> Result<Vec<String>, String> {
+    let mut args = vec![verb.as_str().to_string()];
+    if verb == Verb::Test {
+        if let Some(f) = opts.selector.test_filter(filter_style(opts)?) {
+            args.push(format!("--test_filter={f}"));
+        }
+    }
+    args.extend(opts.extra.iter().cloned());
+    args.push("--".to_string());
+    args.extend(targets.iter().cloned());
+    Ok(args)
+}
+
+fn shell_quote(arg: &str) -> String {
+    if !arg.is_empty() && arg.chars().all(|c| c.is_ascii_alphanumeric() || "-_./:=@+,%".contains(c)) {
+        arg.to_string()
+    } else {
+        format!("'{}'", arg.replace('\'', r"'\''"))
+    }
+}
+
+fn execute(verb: Verb, opts: &Options) -> Result<ExitCode, String> {
+    let ctx = Context::new(opts)?;
+    let targets = resolve_targets(verb, &ctx, opts)?;
+    let args = bazel_args(verb, &targets, opts)?;
+    let bazel = bazel_binary();
+    let display = std::iter::once(bazel.as_str())
+        .chain(args.iter().map(String::as_str))
+        .map(shell_quote)
+        .collect::<Vec<_>>()
+        .join(" ");
+    if opts.dry_run {
+        println!("cd {} && {display}", shell_quote(&ctx.root.to_string_lossy()));
+        return Ok(ExitCode::SUCCESS);
+    }
+    eprintln!("\x1b[1m$ {display}\x1b[0m");
+    let mut command = Command::new(&bazel);
+    command.current_dir(&ctx.root).args(&args);
+    exec(command)
+}
+
+#[cfg(unix)]
+fn exec(mut command: Command) -> Result<ExitCode, String> {
+    use std::os::unix::process::CommandExt;
+    let error = command.exec();
+    Err(format!("could not start Bazel: {error}"))
+}
+
+#[cfg(not(unix))]
+fn exec(mut command: Command) -> Result<ExitCode, String> {
+    let status = command.status().map_err(|e| format!("could not start Bazel: {e}"))?;
+    Ok(ExitCode::from(status.code().unwrap_or(1) as u8))
+}
+
+fn print_targets(opts: &Options) -> Result<ExitCode, String> {
+    let ctx = Context::new(opts)?;
+    for target in owning_targets(&ctx, opts.tests_only)? {
+        println!("{target}");
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn opts(args: &[&str]) -> Options {
+        parse_options(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>()).unwrap()
+    }
+
+    #[test]
+    fn empty_values_are_absent() {
+        let o = opts(&["--java-package", "", "--outer-class", " ", "--class", "FooTest"]);
+        assert_eq!(o.selector.package, None);
+        assert_eq!(o.selector.outer_class, None);
+        assert_eq!(o.selector.class.as_deref(), Some("FooTest"));
+    }
+
+    #[test]
+    fn equals_form_with_empty_values() {
+        let o = opts(&["--java-package=com.acme", "--outer-class=", "--class=FooTest", "--method=m"]);
+        assert_eq!(o.selector.package.as_deref(), Some("com.acme"));
+        assert_eq!(o.selector.outer_class, None);
+        assert_eq!(o.selector.class.as_deref(), Some("FooTest"));
+        assert_eq!(o.selector.method.as_deref(), Some("m"));
+    }
+
+    #[test]
+    fn missing_value_is_not_swallowed() {
+        let args: Vec<String> = ["--outer-class", "--class", "T"].iter().map(|s| s.to_string()).collect();
+        let err = parse_options(&args).unwrap_err();
+        assert!(err.contains("--outer-class needs a value"), "{err}");
+    }
+
+    #[test]
+    fn extra_flags_go_before_targets() {
+        let o = opts(&["--class", "T", "--method", "m", "--filter-style", "plain", "--", "--config=ci"]);
+        let args = bazel_args(Verb::Test, &["//a:b".into()], &o).unwrap();
+        assert_eq!(args, ["test", "--test_filter=T#m", "--config=ci", "--", "//a:b"]);
+    }
+
+    #[test]
+    fn no_filter_for_build() {
+        let o = opts(&["--class", "T"]);
+        let args = bazel_args(Verb::Build, &["//a:b".into()], &o).unwrap();
+        assert_eq!(args, ["build", "--", "//a:b"]);
+    }
+
+    #[test]
+    fn quoting() {
+        assert_eq!(shell_quote("//a:b"), "//a:b");
+        assert_eq!(shell_quote(r"--test_filter=^a\.B#c\b"), r"'--test_filter=^a\.B#c\b'");
+    }
+}

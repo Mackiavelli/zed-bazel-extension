@@ -1,0 +1,70 @@
+[
+  {
+    "label": "bazel build :$ZED_CUSTOM_bazel_target_name",
+    "command": "zbazel",
+    "args": [
+      "build",
+      "--file=$ZED_FILE",
+      "--target=:$ZED_CUSTOM_bazel_target_name"
+    ],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "tags": [
+      "bazel-target"
+    ],
+    "reveal": "always",
+    "use_new_terminal": false,
+    "allow_concurrent_runs": false
+  },
+  {
+    "label": "bazel test :$ZED_CUSTOM_bazel_target_name",
+    "command": "zbazel",
+    "args": [
+      "test",
+      "--file=$ZED_FILE",
+      "--target=:$ZED_CUSTOM_bazel_target_name"
+    ],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "tags": [
+      "bazel-test"
+    ],
+    "reveal": "always",
+    "use_new_terminal": false,
+    "allow_concurrent_runs": false
+  },
+  {
+    "label": "bazel run :$ZED_CUSTOM_bazel_target_name",
+    "command": "zbazel",
+    "args": [
+      "run",
+      "--file=$ZED_FILE",
+      "--target=:$ZED_CUSTOM_bazel_target_name"
+    ],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "tags": [
+      "bazel-binary"
+    ],
+    "reveal": "always",
+    "use_new_terminal": false,
+    "allow_concurrent_runs": false
+  },
+  {
+    "label": "bazel build package of $ZED_RELATIVE_FILE",
+    "command": "zbazel",
+    "args": [
+      "build",
+      "--file=$ZED_FILE",
+      "--whole-package"
+    ],
+    "cwd": "$ZED_WORKTREE_ROOT"
+  },
+  {
+    "label": "bazel test package of $ZED_RELATIVE_FILE",
+    "command": "zbazel",
+    "args": [
+      "test",
+      "--file=$ZED_FILE",
+      "--whole-package"
+    ],
+    "cwd": "$ZED_WORKTREE_ROOT"
+  }
+]

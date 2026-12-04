@@ -1,0 +1,21 @@
+name = "Bazel"
+grammar = "starlark"
+# Zed matches a suffix against the file extension or the whole file name.
+# Explicit names avoid claiming e.g. a `tools/bazel` wrapper script.
+path_suffixes = ["bzl", "BUILD", "BUILD.bazel", "WORKSPACE", "WORKSPACE.bazel", "MODULE.bazel", "REPO.bazel"]
+line_comments = ["# "]
+tab_size = 4
+hard_tabs = false
+autoclose_before = ";:.,=}])>"
+brackets = [
+    { start = "{", end = "}", close = true, newline = true },
+    { start = "[", end = "]", close = true, newline = true },
+    { start = "(", end = ")", close = true, newline = true },
+    { start = "\"", end = "\"", close = true, newline = false, not_in = ["string", "comment"] },
+    { start = "'", end = "'", close = true, newline = false, not_in = ["string", "comment"] },
+]
+increase_indent_pattern = "^\\s*(def|for|if|elif|else)\\b.*:\\s*(#.*)?$"
+decrease_indent_patterns = [
+    { pattern = "^\\s*elif\\b.*:", valid_after = ["if", "elif"] },
+    { pattern = "^\\s*else\\b.*:", valid_after = ["if", "elif", "for"] },
+]

@@ -23,6 +23,10 @@ including its `java-lsp-proxy`), and `salesforce/bazel-eclipse`
 | Lombok | Used | Supported: the Java extension adds `-javaagent:lombok.jar` to jdtls in every launch mode, including a pinned `jdtls_home`. Point `lsp.jdtls.settings.lombok_jar` at the project's Lombok version |
 | Bazel | **9.3.1** (bzlmod only; WORKSPACE support is gone in 9) | See §0.1: BJLS fits (it ships aspect templates for Bazel 8/9); `--trim_test_configuration` is on by default, so single-test runs are cheap |
 | Tests | **JUnit 4 and JUnit 5** | See §0.2: filter syntax depends on the test runner per target |
+| BUILD layout | **One `java_library` per project** (Maven-style), tests alongside | Owning target = `same_pkg_direct_rdeps` of the file. BJLS strategy `project-per-package` is the natural fit (prototype vs `project-per-target`) |
+| Annotation processors | **Lombok only** | Nothing beyond the Java extension's Lombok agent |
+| Project views | **`.bazelproject` files exist** | Reuse them through `import` in the per-worktree view |
+| JUnit 5 setup | **Handled by Bazel config**; developers just run `bazel test` | `zbazel` only adds `--test_filter`. Default filter is a regex on `Class#method` (configurable `--filter-style plain`); confirm the syntax with a real JUnit 5 target |
 | OS | **Linux first**, macOS later | Build and test Linux x86_64/arm64 first; keep paths and shell usage POSIX; no Windows |
 
 What follows from "whole monorepo + shared cache across worktrees":
@@ -408,16 +412,33 @@ Run against a slice of your real monorepo: one microservice + platform.
 7. **Scale**: jdtls memory and import time for the slice, and for 5× the
    slice.
 
-## 6. Remaining open questions
+## 6. Iterations
 
-1. Are BUILD files **Maven-style** (one `java_library` globbing
-   `src/main/java/**`) or **fine-grained** (one target per Java package)?
-   This picks the BJLS provisioning strategy.
-2. Other annotation processors besides Lombok (Dagger, MapStruct,
-   AutoValue, Immutables…)? These are refreshed by Bazel, not live.
-3. Do teams already have **`.bazelproject` files** from IntelliJ?
-4. How is **JUnit 5** run: contrib_rules_jvm (`java_junit5_test` /
-   `java_test_suite`), a custom macro/runner, or `ConsoleLauncher`? One
-   JUnit 5 test target's BUILD definition answers this.
-5. Is `rules_jvm_external` used, and with `fetch_sources = True` (for
-   navigation into third-party sources)?
+**Iteration 1 (built in this repo):** running Bazel from the editor.
+- Zed extension: `Bazel` language for BUILD/.bzl/MODULE.bazel (highlighting,
+  outline of targets, brackets/indents), ▶ on every target in BUILD files
+  (build; plus test for `*_test`, run for `*_binary`), and package tasks.
+- `zbazel` helper: finds the workspace root and owning target, builds the test
+  filter, then `exec`s Bazel from the workspace root (same server, output base
+  and caches as the terminal).
+- `zbazel init`: writes `.zed/tasks.json` so the Java extension's ▶ buttons
+  (test method/class, main) run Bazel.
+
+**Iteration 2:** Java language support from Bazel. jdtls + BJLS bundles
+(pinned jdtls), import driven by the existing `.bazelproject` files, Maven/Gradle
+importers off, Lombok via the Java extension. Includes in-view cross-project
+navigation (platform ↔ services) as a by-product.
+
+**Iteration 3:** `bazel-ls`: BEP → diagnostics (compile errors, failed tests at
+the failing line), label navigation/completion in BUILD files, cached
+file → target map for instant ▶.
+
+**Later:** Ctrl+click into libraries outside the project view / third-party
+sources (source jars, `fetch_sources`), debugging (Java attach/launch locator),
+MCP tools for the agent, other languages.
+
+## 7. Remaining open questions
+
+1. Exact `--test_filter` syntax your JUnit 5 runner accepts. Running one test
+   method from the ▶ button will show it; if the default regex doesn't match,
+   switch with `ZBAZEL_FILTER_STYLE=plain`.
