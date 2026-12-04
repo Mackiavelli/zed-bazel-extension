@@ -161,7 +161,9 @@ jobs:
           # sample's .gitignore doesn't list them).
           cat "$(git rev-parse --git-path info/exclude)"
           git status --porcelain --untracked-files=all . | tee "$RUNNER_TEMP/status.txt"
-          ! grep -E '\.project|\.classpath|\.settings/|\.zbazel-out/|\.eclipse/' "$RUNNER_TEMP/status.txt"
+          if grep -E '\.project|\.classpath|\.settings/|\.zbazel-out/|\.eclipse/' "$RUNNER_TEMP/status.txt"; then
+            echo "generated files are visible to git"; exit 1
+          fi
 
       - name: Auto sync by the zbazel language server (startup and BUILD changes)
         run: python3 tests/e2e/zbazel_lsp_e2e.py --workspace "$SAMPLE"
