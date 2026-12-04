@@ -9,7 +9,10 @@
 pub mod jdtls;
 
 use zed_extension_api::{
-    self as zed, serde_json::Value, settings::LspSettings, LanguageServerId, Worktree,
+    self as zed,
+    serde_json::{json, Value},
+    settings::LspSettings,
+    LanguageServerId, Worktree,
 };
 
 const SERVER_ID: &str = "bazel-ls";
@@ -66,7 +69,9 @@ impl zed::Extension for BazelExtension {
     }
 
     /// `lsp.bazel-ls.settings` (e.g. `{"java": {"auto_sync": false}}`) as
-    /// zbazel's initialization options.
+    /// zbazel's initialization options, plus where Zed's Java extension keeps
+    /// its proxy port files (`java.jdtls_proxy_dir`), so zbazel can ask the
+    /// running jdtls to import projects a sync added.
     fn language_server_initialization_options(
         &mut self,
         language_server_id: &LanguageServerId,
@@ -75,9 +80,28 @@ impl zed::Extension for BazelExtension {
         if language_server_id.as_ref() != SERVER_ID {
             return Ok(None);
         }
-        Ok(LspSettings::for_worktree(SERVER_ID, worktree)
+        let mut options = LspSettings::for_worktree(SERVER_ID, worktree)
             .ok()
-            .and_then(|s| s.settings))
+            .and_then(|s| s.settings)
+            .filter(Value::is_object)
+            .unwrap_or_else(|| json!({}));
+        // Extensions run in their own work directory; the Java extension's
+        // ("java") is its sibling.
+        if let Some(dir) = std::env::current_dir()
+            .ok()
+            .and_then(|d| d.parent().map(|p| p.join("java").join("proxy")))
+        {
+            let java = options
+                .as_object_mut()
+                .unwrap()
+                .entry("java")
+                .or_insert_with(|| json!({}));
+            if let Some(java) = java.as_object_mut() {
+                java.entry("jdtls_proxy_dir")
+                    .or_insert_with(|| json!(dir.to_string_lossy()));
+            }
+        }
+        Ok(Some(options))
     }
 
     fn language_server_additional_initialization_options(

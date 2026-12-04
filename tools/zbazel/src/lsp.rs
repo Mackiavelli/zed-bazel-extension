@@ -29,7 +29,7 @@ use std::time::{Duration, Instant, SystemTime};
 use serde_json::{json, Value};
 
 use crate::java_sync::{self, BazelOutput, SyncReport, ViewState};
-use crate::{java, scope, workspace};
+use crate::{java, jdtls_link, scope, workspace};
 
 /// Runs a sync; a trait so tests don't need Bazel.
 pub trait Syncer: Send + Sync {
@@ -208,6 +208,10 @@ impl Client {
 #[derive(Clone, Debug, Default)]
 struct Session {
     root: Option<PathBuf>,
+    /// The folder Zed opened (the Java extension's proxy is keyed by it).
+    worktree: Option<PathBuf>,
+    /// Where the Java extension's proxy writes its port (from the Zed extension).
+    jdtls_proxy_dir: Option<PathBuf>,
     auto_sync: bool,
     progress: bool,
     watchers: bool,
@@ -234,7 +238,7 @@ fn uri_to_path(uri: &str) -> Option<PathBuf> {
 }
 
 fn session_from(params: &Value) -> Session {
-    let root = params
+    let worktree = params
         .get("rootUri")
         .and_then(Value::as_str)
         .and_then(uri_to_path)
@@ -249,8 +253,8 @@ fn session_from(params: &Value) -> Session {
                 .get("rootPath")
                 .and_then(Value::as_str)
                 .map(PathBuf::from)
-        })
-        .and_then(|p| workspace::find_workspace_root(&p));
+        });
+    let root = worktree.as_deref().and_then(workspace::find_workspace_root);
     let option = |key: &str| {
         params
             .pointer(&format!("/initializationOptions/java/{key}"))
@@ -267,6 +271,11 @@ fn session_from(params: &Value) -> Session {
             && option("enabled").unwrap_or(true)
             && option("auto_sync").unwrap_or(true),
         root,
+        worktree,
+        jdtls_proxy_dir: params
+            .pointer("/initializationOptions/java/jdtls_proxy_dir")
+            .and_then(Value::as_str)
+            .map(PathBuf::from),
         progress: capability("/capabilities/window/workDoneProgress"),
         watchers: capability("/capabilities/workspace/didChangeWatchedFiles/dynamicRegistration"),
     }
@@ -376,7 +385,27 @@ fn run_sync(client: &Client, session: &Session, syncer: &dyn Syncer, timing: Tim
                      Bazel's output: {log}"
                 ));
             }
-            if !r.added.is_empty() {
+            let worktree = session.worktree.as_deref().unwrap_or(root);
+            let dirs = jdtls_link::proxy_dirs(session.jdtls_proxy_dir.as_deref());
+            let outcome = jdtls_link::apply(&dirs, worktree, &r.added_dirs, &r.removed_dirs);
+            match &outcome {
+                jdtls_link::Outcome::Sent => client.log(
+                    MSG_INFO,
+                    &format!(
+                        "zbazel: jdtls is importing new projects: {}",
+                        r.added.join(", ")
+                    ),
+                ),
+                jdtls_link::Outcome::Failed(e) => {
+                    client.log(MSG_WARNING, &format!("zbazel: could not reach jdtls: {e}"))
+                }
+                _ => {}
+            }
+            let restart = matches!(
+                outcome,
+                jdtls_link::Outcome::NoJdtls | jdtls_link::Outcome::Failed(_)
+            );
+            if restart && !r.added.is_empty() {
                 client.show(
                     MSG_INFO,
                     &format!(
@@ -643,6 +672,11 @@ mod tests {
                 written: 2,
                 added: if n == 1 {
                     vec!["platform".into()]
+                } else {
+                    vec![]
+                },
+                added_dirs: if n == 1 {
+                    vec![PathBuf::from("/nonexistent/platform")]
                 } else {
                     vec![]
                 },

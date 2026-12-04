@@ -17,7 +17,7 @@ use std::process::{Command, ExitCode, Stdio};
 
 use serde_json::Value;
 
-use crate::{java, scope, workspace};
+use crate::{java, jdtls_link, scope, workspace};
 
 pub const ASPECT_DIR: &str = ".eclipse/zbazel";
 const ASPECT_SOURCE: &str = include_str!("java_info.bzl");
@@ -554,6 +554,10 @@ pub struct SyncReport {
     pub skipped: Vec<String>,
     /// Projects that didn't exist before this sync (jdtls must import them).
     pub added: Vec<String>,
+    /// Their directories, absolute.
+    pub added_dirs: Vec<PathBuf>,
+    /// Directories of projects an earlier sync generated that are gone now.
+    pub removed_dirs: Vec<PathBuf>,
     /// False if a Bazel build had errors (projects come from what succeeded).
     pub build_ok: bool,
 }
@@ -727,10 +731,15 @@ pub fn sync(
     progress("writing projects");
     let before = previous_projects(root);
     let (written, unchanged, skipped) = write_projects(root, &projects)?;
-    let added = projects
+    let new: Vec<&EclipseProject> = projects
         .iter()
         .filter(|p| !before.contains(&p.dir) && !skipped.contains(&p.dir))
-        .map(|p| p.name.clone())
+        .collect();
+    let current: BTreeSet<&str> = projects.iter().map(|p| p.dir.as_str()).collect();
+    let removed_dirs = before
+        .iter()
+        .filter(|d| !current.contains(d.as_str()))
+        .map(|d| root.join(d))
         .collect();
     Ok(SyncReport {
         targets: targets.len(),
@@ -738,7 +747,9 @@ pub fn sync(
         written,
         unchanged,
         skipped,
-        added,
+        added: new.iter().map(|p| p.name.clone()).collect(),
+        added_dirs: new.iter().map(|p| root.join(&p.dir)).collect(),
+        removed_dirs,
         build_ok,
     })
 }
@@ -768,12 +779,25 @@ pub fn run(dir: Option<&Path>, extra: &[String]) -> Result<ExitCode, String> {
     eprintln!(
         "zbazel: make sure .gitignore contains: .project .classpath .settings/ {OUTPUT_FOLDER}/ .eclipse/"
     );
-    if !report.added.is_empty() {
-        eprintln!(
-            "zbazel: new projects ({}) are picked up after restarting the Java language server \
-             (`editor: restart language server`).",
+    let dirs = jdtls_link::proxy_dirs(None);
+    match jdtls_link::apply(&dirs, &root, &report.added_dirs, &report.removed_dirs) {
+        jdtls_link::Outcome::NothingToDo => {}
+        jdtls_link::Outcome::Sent => eprintln!(
+            "zbazel: jdtls is importing the new projects ({}) and dropping removed ones.",
             report.added.join(", ")
-        );
+        ),
+        outcome => {
+            if let jdtls_link::Outcome::Failed(e) = outcome {
+                eprintln!("zbazel: could not reach jdtls: {e}");
+            }
+            if !report.added.is_empty() {
+                eprintln!(
+                    "zbazel: new projects ({}) are picked up after restarting the Java language \
+                     server (`editor: restart language server`).",
+                    report.added.join(", ")
+                );
+            }
+        }
     }
     Ok(if report.build_ok {
         ExitCode::SUCCESS

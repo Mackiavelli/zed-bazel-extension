@@ -147,6 +147,16 @@ def main():
     if not any("platform.extra" in s for s in shown(msgs)):
         failures.append(f"new project not reported: {shown(msgs)}")
 
+    # Removing the package again removes its project.
+    (new_pkg / "BUILD.bazel").unlink()
+    server.send({"jsonrpc": "2.0", "method": "workspace/didChangeWatchedFiles", "params": {
+        "changes": [{"uri": (new_pkg / "BUILD.bazel").as_uri(), "type": 3}]
+    }})
+    msgs = server.wait_for("sync after BUILD removal", lambda m: len(ends(m)) >= 3)
+    print("third sync:", ends(msgs)[2], flush=True)
+    if (new_pkg / ".project").exists():
+        failures.append("project of the removed package is still there")
+
     server.send({"jsonrpc": "2.0", "id": 2, "method": "shutdown"})
     server.send({"jsonrpc": "2.0", "method": "exit"})
     code = server.proc.wait(timeout=60)

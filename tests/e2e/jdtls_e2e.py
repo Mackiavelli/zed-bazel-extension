@@ -158,16 +158,39 @@ def position_of(text, needle, occurrence=1):
     return {"line": line, "character": column + 1}
 
 
-def new_project_experiment(client, workspace):
-    """Informational: does jdtls import a project added by a sync while it
-    runs (via the file events Zed forwards), or does it need a restart?"""
-    watchers = [
-        w.get("globPattern")
-        for r in client.registrations
-        if r.get("method") == "workspace/didChangeWatchedFiles"
-        for w in r.get("registerOptions", {}).get("watchers", [])
-    ]
-    print(f"jdtls file watchers: {watchers}", flush=True)
+def project_names(client):
+    return client.request(
+        "workspace/executeCommand", {"command": "java.project.getAll", "arguments": []}
+    ) or []
+
+
+def wait_projects(client, predicate, timeout=120):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        projects = project_names(client)
+        if predicate(projects):
+            return True
+        time.sleep(3)
+    return False
+
+
+def zbazel_sync(workspace, proxy_dir):
+    env = dict(os.environ)
+    if proxy_dir:
+        env["ZBAZEL_JDTLS_PROXY_DIR"] = str(proxy_dir)
+    out = subprocess.run(
+        ["zbazel", "java", "sync"], cwd=workspace, env=env, text=True,
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+    )
+    print(out.stdout[-3000:], flush=True)
+    return out.stdout
+
+
+def new_project_check(client, workspace, proxy_dir):
+    """A package added while jdtls runs: `zbazel java sync` tells jdtls through
+    the Java extension's proxy, so it is imported without a restart; removing
+    it again drops the project."""
+    failures = []
     pkg = workspace / "platform/extra"
     src = pkg / "src/main/java/com/acme/platform/extra"
     src.mkdir(parents=True, exist_ok=True)
@@ -180,24 +203,35 @@ def new_project_experiment(client, workspace):
         'java_library(name = "extra", srcs = glob(["src/main/java/**/*.java"]), deps = ["//platform"])\n'
     )
     try:
-        subprocess.run(["zbazel", "java", "sync"], cwd=workspace, check=True)
-        created = [pkg / ".project", pkg / ".classpath", pkg / "BUILD.bazel", src / "Extra.java"]
-        client.notify("workspace/didChangeWatchedFiles", {
-            "changes": [{"uri": uri(p), "type": 1} for p in created if p.exists()]
-        })
-        imported = False
-        deadline = time.time() + 90
-        while time.time() < deadline and not imported:
-            time.sleep(5)
-            projects = client.request(
-                "workspace/executeCommand", {"command": "java.project.getAll", "arguments": []}
-            ) or []
-            imported = any("platform/extra" in p for p in projects)
-        print(f"EXPERIMENT: new project imported by jdtls without restart: {imported}", flush=True)
-    except Exception as e:  # informational only
-        print(f"EXPERIMENT failed: {e}", flush=True)
+        out = zbazel_sync(workspace, proxy_dir)
+        if proxy_dir and "jdtls is importing" not in out:
+            failures.append("zbazel java sync did not reach jdtls through the proxy")
+        imported = wait_projects(client, lambda ps: any("platform/extra" in p for p in ps))
+        print(f"new project imported without restart: {imported}", flush=True)
+        if proxy_dir and not imported:
+            failures.append("new project platform/extra was not imported by the running jdtls")
+        if imported:
+            extra = src / "Extra.java"
+            extra_uri = uri(extra)
+            client.notify("textDocument/didOpen", {"textDocument": {
+                "uri": extra_uri, "languageId": "java", "version": 1, "text": extra.read_text()}})
+            try:
+                client.wait_for(lambda: extra_uri in client.diagnostics, "diagnostics", timeout=120)
+            except TimeoutError:
+                pass
+            errors = [d["message"] for d in client.diagnostics.get(extra_uri, []) if d.get("severity") == 1]
+            if errors:
+                failures.append(f"errors in the new project: {errors}")
+
+        (pkg / "BUILD.bazel").unlink()
+        zbazel_sync(workspace, proxy_dir)
+        if proxy_dir and not wait_projects(
+            client, lambda ps: not any("platform/extra" in p for p in ps)
+        ):
+            failures.append("removed project platform/extra is still imported")
     finally:
         shutil.rmtree(pkg, ignore_errors=True)
+    return failures
 
 
 def main():
@@ -205,6 +239,7 @@ def main():
     ap.add_argument("--jdtls", required=True, help="unpacked jdt-language-server directory")
     ap.add_argument("--lombok", required=True, help="lombok.jar used as javaagent")
     ap.add_argument("--workspace", required=True, help="Bazel workspace (sample monorepo)")
+    ap.add_argument("--proxy", help="java-lsp-proxy binary of Zed's Java extension (run jdtls behind it)")
     ap.add_argument("--log-dir", help="where to keep jdtls messages and its workspace log")
     args = ap.parse_args()
 
@@ -224,6 +259,14 @@ def main():
         f"--jvm-arg=-javaagent:{Path(args.lombok).resolve()}",
         "--jvm-arg=-Xmx2g",
     ]
+    proxy_dir = None
+    if args.proxy:
+        # As the Java extension does: java-lsp-proxy <workdir> <bin> [args...],
+        # started in the worktree root; it writes <workdir>/proxy/<sha1(root)>.
+        proxy_work = tmp / "java-extension-work"
+        proxy_work.mkdir()
+        proxy_dir = proxy_work / "proxy"
+        cmd = [str(Path(args.proxy).resolve()), str(proxy_work)] + cmd
     client = Client(cmd, workspace, options["settings"])
 
     client.request(
@@ -306,7 +349,7 @@ def main():
         if uri(money) not in targets:
             failures.append(f"Ctrl+click on {label} went to {targets}, expected {uri(money)}")
 
-    new_project_experiment(client, workspace)
+    failures += new_project_check(client, workspace, proxy_dir)
 
     client.request("shutdown", None, timeout=60)
     client.notify("exit", None)

@@ -10,6 +10,7 @@ mod filter;
 mod init;
 mod java;
 mod java_sync;
+mod jdtls_link;
 mod lsp;
 mod pick;
 mod scope;
