@@ -14,6 +14,41 @@ Sources checked: Zed `main` (e0c88ef), `zed-extensions/java` (v6.8.31,
 including its `java-lsp-proxy`), and `salesforce/bazel-eclipse`
 (the Bazel JDT Language Server, "BJLS", updated June 2026).
 
+## 0. Target setup (decided)
+
+| Topic | Decision | Consequence for the design |
+|---|---|---|
+| Repo layout | One monorepo, **opened whole** in Zed; platform library in the same repo | Case A in §3: Ctrl+click into the platform's real source **is achievable** |
+| Cache | **Local only**, one cache shared by all git worktrees | No Build-without-the-Bytes problems (§1.2 doesn't apply). Each worktree still has its own output base and Bazel server, so analysis isn't shared, but action outputs are, through the shared cache |
+| Lombok | Used | Supported: the Java extension adds `-javaagent:lombok.jar` to jdtls in every launch mode, including a pinned `jdtls_home`. Point `lsp.jdtls.settings.lombok_jar` at the project's Lombok version |
+| OS | **Linux first**, macOS later | Build and test Linux x86_64/arm64 first; keep paths and shell usage POSIX; no Windows |
+
+What follows from "whole monorepo + shared cache across worktrees":
+
+- **The import must be scoped with a project view.** jdtls receives the
+  repo root as its workspace folder, so without a `.bazelproject` BJLS would
+  try to import everything. Default: the platform library + the service(s)
+  you work on. The Maven/Gradle importers are turned off so stray
+  `pom.xml`/`build.gradle` files in the monorepo are ignored.
+- **One project view per worktree.** BJLS reads `.eclipse/.bazelproject`
+  (gitignored, so new worktrees don't have it). The view should `import` a
+  shared, committed file. Zed's `create_worktree` task hook can copy the
+  personal view into each new worktree automatically. jdtls keeps one data
+  directory per worktree path, so worktrees don't interfere.
+- **Cross-worktree cache hits need stable action keys.** Keep absolute paths
+  and leaking environment out of actions: `build --incompatible_strict_action_env`.
+  Javac actions use execroot-relative paths, so Java hits the shared cache
+  from any worktree.
+- **Zed file scanning.** Exclude Bazel's convenience symlinks:
+  `"file_scan_exclusions": ["**/bazel-*", ...defaults]`. Check `.gitignore`
+  already lists them, and measure first-open time on the full monorepo.
+- **Linux desktop launchers** (GNOME/KDE menu) can start Zed without your
+  shell's `PATH`. Zed loads the login-shell environment for the worktree and
+  tasks run in your shell, but the cache-sharing check in §5 step 1 must also
+  be done with Zed started from the app menu.
+- **Memory:** each open worktree means one Bazel server + one jdtls.
+  Plan for this when several worktrees are open at once.
+
 ---
 
 ## 1. Running Bazel from the editor with a shared cache
@@ -318,21 +353,19 @@ Run against a slice of your real monorepo: one microservice + platform.
    the platform class lists usages in the service.
 5. **Out-of-view dependency**: Ctrl+click shows attached source (not
    decompiled) once `_source_jars` is built.
-6. **Remote cache** (if used): the sync downloads the jars it needs with the
-   default BwoB setting, or with the `ide` config.
+6. **Second worktree**: create a git worktree from Zed. The project view is
+   copied by the hook, and a build there is served from the shared cache
+   (only analysis repeats).
 7. **Scale**: jdtls memory and import time for the slice, and for 5× the
    slice.
 
-## 6. Questions that change the design
+## 6. Remaining open questions
 
-1. Is the platform library **in the same Bazel workspace** as the services
-   (Case A), or a separate repo/module/Maven artifact (Case B)?
-2. Do you use a **remote cache / remote execution** (which product), and BwoB
-   flags?
-3. Are BUILD files **Maven-style** (one `java_library` globbing
+1. Are BUILD files **Maven-style** (one `java_library` globbing
    `src/main/java/**`) or **fine-grained** (one target per Java package)?
    This picks the BJLS provisioning strategy.
-4. Which **annotation processors** (Lombok, Dagger, AutoValue, MapStruct,
-   Immutables…)?
-5. Do teams already have **`.bazelproject` files** from IntelliJ?
-6. macOS, Linux, or both?
+2. Other annotation processors besides Lombok (Dagger, MapStruct,
+   AutoValue, Immutables…)? These are refreshed by Bazel, not live.
+3. Do teams already have **`.bazelproject` files** from IntelliJ?
+4. Bazel version, and bzlmod (`MODULE.bazel`) or `WORKSPACE`?
+5. JUnit 4, JUnit 5, or both?
