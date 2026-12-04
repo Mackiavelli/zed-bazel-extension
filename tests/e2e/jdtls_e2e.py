@@ -130,7 +130,9 @@ class Client:
         elif method in ("window/logMessage", "window/showMessage"):
             text = params.get("message", "")
             self.log.append(text)
-            if "bazel" in text.lower() or params.get("type") == 1:
+            if params.get("type") == 1:
+                print(f"[jdtls error] {text}", flush=True)  # full trace, incl. "Caused by"
+            elif "bazel" in text.lower():
                 print(f"[jdtls] {text[:400]}", flush=True)
 
     def request(self, method, params, timeout=TIMEOUT):
@@ -227,6 +229,8 @@ def main():
     client.wait_for(
         lambda: any(s.get("type") == "ServiceReady" for s in client.statuses), "ServiceReady"
     )
+    if any("Failed to load extension bundles" in m for m in client.log):
+        sys.exit("FAILED: jdtls could not load the Bazel JDT Language Server bundles (see trace above)")
     status = client.request("java/buildWorkspace", True)
     print(f"buildWorkspace: {status}", flush=True)
 
