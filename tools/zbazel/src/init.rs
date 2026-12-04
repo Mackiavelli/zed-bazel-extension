@@ -66,6 +66,46 @@ const TASKS: &[Task] = &[
         args: &["test", FILE, "--whole-package"],
         tags: &[],
     },
+    Task {
+        label: "bazel: build current project (package and below)",
+        args: &["build", FILE, "--recursive"],
+        tags: &[],
+    },
+    Task {
+        label: "bazel: test current project (package and below)",
+        args: &["test", FILE, "--recursive"],
+        tags: &[],
+    },
+    Task {
+        label: "bazel: build whole repository (//...)",
+        args: &["build", "--scope=//..."],
+        tags: &[],
+    },
+    Task {
+        label: "bazel: test whole repository (//...)",
+        args: &["test", "--scope=//..."],
+        tags: &[],
+    },
+    Task {
+        label: "bazel: build… choose subproject or project view",
+        args: &["pick", "build"],
+        tags: &[],
+    },
+    Task {
+        label: "bazel: test… choose subproject or project view",
+        args: &["pick", "test"],
+        tags: &[],
+    },
+    Task {
+        label: "bazel: build last chosen subproject",
+        args: &["build", "--last"],
+        tags: &[],
+    },
+    Task {
+        label: "bazel: test last chosen subproject",
+        args: &["test", "--last"],
+        tags: &[],
+    },
 ];
 
 fn json_string(s: &str) -> String {

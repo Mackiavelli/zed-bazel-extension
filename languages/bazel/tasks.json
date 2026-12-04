@@ -48,7 +48,7 @@
     "allow_concurrent_runs": false
   },
   {
-    "label": "bazel build package of $ZED_RELATIVE_FILE",
+    "label": "bazel: build current package",
     "command": "zbazel",
     "args": [
       "build",
@@ -58,7 +58,7 @@
     "cwd": "$ZED_WORKTREE_ROOT"
   },
   {
-    "label": "bazel test package of $ZED_RELATIVE_FILE",
+    "label": "bazel: test current package",
     "command": "zbazel",
     "args": [
       "test",
@@ -66,5 +66,87 @@
       "--whole-package"
     ],
     "cwd": "$ZED_WORKTREE_ROOT"
+  },
+  {
+    "label": "bazel: build current project (package and below)",
+    "command": "zbazel",
+    "args": [
+      "build",
+      "--file=$ZED_FILE",
+      "--recursive"
+    ],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "reveal": "always"
+  },
+  {
+    "label": "bazel: test current project (package and below)",
+    "command": "zbazel",
+    "args": [
+      "test",
+      "--file=$ZED_FILE",
+      "--recursive"
+    ],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "reveal": "always"
+  },
+  {
+    "label": "bazel: build whole repository (//...)",
+    "command": "zbazel",
+    "args": [
+      "build",
+      "--scope=//..."
+    ],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "reveal": "always"
+  },
+  {
+    "label": "bazel: test whole repository (//...)",
+    "command": "zbazel",
+    "args": [
+      "test",
+      "--scope=//..."
+    ],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "reveal": "always"
+  },
+  {
+    "label": "bazel: build… choose subproject or project view",
+    "command": "zbazel",
+    "args": [
+      "pick",
+      "build"
+    ],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "reveal": "always"
+  },
+  {
+    "label": "bazel: test… choose subproject or project view",
+    "command": "zbazel",
+    "args": [
+      "pick",
+      "test"
+    ],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "reveal": "always"
+  },
+  {
+    "label": "bazel: build last chosen subproject",
+    "command": "zbazel",
+    "args": [
+      "build",
+      "--last"
+    ],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "reveal": "always"
+  },
+  {
+    "label": "bazel: test last chosen subproject",
+    "command": "zbazel",
+    "args": [
+      "test",
+      "--last"
+    ],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "reveal": "always"
   }
 ]

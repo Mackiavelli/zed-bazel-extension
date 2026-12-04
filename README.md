@@ -16,8 +16,17 @@ Bazel from the editor**. See [docs/ANALYSIS.md](docs/ANALYSIS.md) and
 - **▶ next to Java tests and `main` methods runs Bazel:** `bazel test` on the
   owning target with `--test_filter` for that method or class, `bazel run`
   for the binary whose `main_class` matches. JUnit 4 and 5, nested classes.
-- **Task picker** (`task: spawn`): build/test the target of the current file,
-  build/test the current package.
+- **Task picker** (`task: spawn`), for build and for test:
+  - the target(s) of the current file, the current package, or the current
+    project (`//pkg/...`: package of the file and everything below it);
+  - the **whole repository** (`//...`);
+  - **choose a subproject…**: an interactive chooser in the task terminal
+    listing `//...`, every `.bazelproject` file in the repo (IntelliJ's
+    `.ijwb/` included) and every directory that contains packages
+    (`//services/...`, `//services/orders/...`). It uses `fzf` if installed,
+    otherwise a built-in "type words to filter, pick a number" menu;
+  - **last chosen subproject**: reruns the previous choice without asking. Bind
+    it to a key with `task::Spawn {"task_name": "bazel: build last chosen subproject"}`.
 
 Bazel is always started from the workspace root through your shell, exactly
 like in a terminal. It reuses the same Bazel server, output base, disk cache
@@ -53,9 +62,11 @@ and `.bazelrc`, so nothing is rebuilt because it was started from Zed.
 ## `zbazel`
 
 ```
-zbazel build|test|run [--file PATH] [--target //pkg:name | :name] [--whole-package]
+zbazel build|test|run [--file PATH] [--target //pkg:name | :name] [--whole-package | --recursive]
+                      [--scope //...|//dir/...|view:FILE.bazelproject] [--last]
                       [--java-package P] [--outer-class O] [--class C] [--method M]
                       [--filter-style regex|plain] [--dry-run] [-- <extra bazel flags>]
+zbazel pick build|test [-- <extra bazel flags>]
 zbazel targets --file PATH [--tests]
 zbazel init [--dir PATH] [--force]
 ```
@@ -67,6 +78,12 @@ zbazel init [--dir PATH] [--force]
   `^com\.acme\.FooTest#` for a class. Bazel's JUnit 4 runner and common JUnit 5
   runners search this in `Class#method`. If your runner wants plain names, set
   `ZBAZEL_FILTER_STYLE=plain` (gives `com.acme.FooTest#testBar`).
+- Scopes: `--scope=//...`, any target pattern, or `--scope=view:path/x.bazelproject`
+  (uses `directories` with `-dir` exclusions, `targets`,
+  `derive_targets_from_directories`, `import`/`try_import`). `--recursive`
+  builds the package of `--file` and everything below. `zbazel pick build|test`
+  chooses interactively and remembers the choice for `--last`; the choice is
+  stored outside the repo, in `~/.cache/zbazel`.
 - Bazel binary: `$ZBAZEL_BAZEL`, else `bazel`, else `bazelisk` on `PATH`.
 - `--dry-run` prints the command instead of running it.
 
@@ -85,6 +102,32 @@ Both Rust crates also run `cargo fmt --check` and `clippy -D warnings`.
 
 ## Not yet
 
-Java language support from Bazel (classpath, generated code) is iteration 2.
-Build errors as diagnostics, Ctrl+click into libraries, debugging and macOS
-come later; see the roadmap in `docs/BUILD_AND_JAVA.md`.
+The detailed roadmap is in `docs/BUILD_AND_JAVA.md` §6. Main gaps:
+
+| Missing | Effect today | Planned |
+|---|---|---|
+| Java language support from Bazel (classpath, generated code, Lombok) | jdtls doesn't understand Bazel: red imports for Bazel deps | Iteration 2 (jdtls + Salesforce Bazel plugin, using your `.bazelproject` files) |
+| Build errors and failed tests as diagnostics | Errors only in the terminal (paths are clickable) | Iteration 3 (`bazel-ls` reading Bazel's build event stream) |
+| Automatic install of `zbazel` | `cargo install` by hand, `zbazel init` per worktree | With iteration 2: the extension downloads release binaries |
+| BUILD file intelligence: go to label, label/target completion, hover, find target | Highlighting and outline only | Iteration 3 |
+| Formatting BUILD files | Configure buildifier yourself (see below) | Built in with iteration 3 |
+| Fast ▶ (file → target cache) | Each ▶ runs a `bazel query` first and waits if a build holds the Bazel lock | Iteration 3 |
+| `.bazelrc` / `.bazelproject` syntax support | Plain text | Small, any time |
+| Ctrl+click into libraries outside the project view | Decompiled/read-only | Later |
+| Debugging (Java attach/launch) | None | Later |
+| Test results tree, target tree | Not possible in Zed today (no extension UI) | Terminal UI or generated views; see docs/ANALYSIS.md |
+| macOS | Untested | After Linux |
+
+Formatting BUILD files with buildifier today (Zed settings):
+
+```json
+{
+  "languages": {
+    "Bazel": {
+      "formatter": {
+        "external": { "command": "buildifier", "arguments": ["--path={buffer_path}", "-"] }
+      }
+    }
+  }
+}
+```

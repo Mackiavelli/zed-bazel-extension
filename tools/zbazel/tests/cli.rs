@@ -62,13 +62,31 @@ impl Fixture {
     }
 
     fn zbazel(&self, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_zbazel"))
+        self.zbazel_with_input(args, "")
+    }
+
+    /// Runs zbazel with `input` on stdin (for the built-in picker).
+    fn zbazel_with_input(&self, args: &[&str], input: &str) -> Output {
+        use std::io::Write;
+        let mut child = Command::new(env!("CARGO_BIN_EXE_zbazel"))
             .args(args)
             .current_dir(&self.root)
             .env("ZBAZEL_BAZEL", self.bin.join("bazel"))
+            .env("ZBAZEL_PICKER", "builtin")
+            .env("XDG_CACHE_HOME", self.bin.join("cache"))
             .env_remove("ZBAZEL_FILTER_STYLE")
-            .output()
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
             .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
     }
 
     /// Every Bazel invocation, as argument vectors.
@@ -377,4 +395,90 @@ fn zed_style_arguments_for_test_method() {
             "//svc:OrderTest"
         ]
     );
+}
+
+#[test]
+fn whole_repository_scope() {
+    let fx = Fixture::new();
+    let out = fx.zbazel(&["build", "--scope=//..."]);
+    assert_ok(&out);
+    assert_eq!(fx.calls(), [["build", "--", "//..."]]);
+}
+
+#[test]
+fn current_project_recursive() {
+    let fx = Fixture::new();
+    fx.file("services/orders/BUILD.bazel", "");
+    let file = fx.file("services/orders/src/main/java/a/App.java", "");
+    let out = fx.zbazel(&["test", &format!("--file={}", s(&file)), "--recursive"]);
+    assert_ok(&out);
+    assert_eq!(fx.calls(), [["test", "--", "//services/orders/..."]]);
+}
+
+#[test]
+fn project_view_scope() {
+    let fx = Fixture::new();
+    fx.file(
+        "tools/ij/orders.bazelproject",
+        "directories:\n  services/orders\n  -services/orders/legacy\n",
+    );
+    let out = fx.zbazel(&["test", "--scope=view:tools/ij/orders.bazelproject"]);
+    assert_ok(&out);
+    assert_eq!(
+        fx.calls(),
+        [[
+            "test",
+            "--",
+            "//services/orders/...",
+            "-//services/orders/legacy/..."
+        ]]
+    );
+}
+
+#[test]
+fn pick_then_reuse_last_choice() {
+    let fx = Fixture::new();
+    fx.file("services/orders/BUILD.bazel", "");
+    fx.file("services/billing/BUILD.bazel", "");
+    fx.file("platform/BUILD.bazel", "");
+
+    // Filter for "billing", then take the first (only) entry.
+    let out = fx.zbazel_with_input(&["pick", "build", "--", "--config=dev"], "billing\n1\n");
+    assert_ok(&out);
+    let shown = String::from_utf8_lossy(&out.stderr);
+    assert!(shown.contains("1) //services/billing/..."), "{shown}");
+    assert_eq!(
+        fx.calls(),
+        [["build", "--config=dev", "--", "//services/billing/..."]]
+    );
+
+    // "Rebuild last" reuses it, also for test.
+    let out = fx.zbazel(&["test", "--last"]);
+    assert_ok(&out);
+    assert_eq!(fx.calls()[1], ["test", "--", "//services/billing/..."]);
+}
+
+#[test]
+fn pick_nothing_runs_nothing() {
+    let fx = Fixture::new();
+    fx.file("a/BUILD", "");
+    let out = fx.zbazel_with_input(&["pick", "test"], "\n");
+    assert_ok(&out);
+    assert!(fx.calls().is_empty());
+}
+
+#[test]
+fn last_without_previous_choice_explains() {
+    let fx = Fixture::new();
+    let out = fx.zbazel(&["build", "--last"]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("zbazel pick build"));
+}
+
+#[test]
+fn run_rejects_scopes() {
+    let fx = Fixture::new();
+    let out = fx.zbazel(&["run", "--scope=//..."]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("single target"));
 }

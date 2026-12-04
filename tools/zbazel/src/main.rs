@@ -8,6 +8,9 @@
 
 mod filter;
 mod init;
+mod pick;
+mod scope;
+mod state;
 mod workspace;
 
 use std::path::PathBuf;
@@ -20,6 +23,7 @@ zbazel: Bazel helper for Zed tasks
 
 USAGE:
   zbazel build|test|run [OPTIONS] [-- <extra bazel flags>]
+  zbazel pick build|test [-- <extra bazel flags>]   choose a subproject interactively
   zbazel targets --file <PATH> [--tests]
   zbazel init [--dir <PATH>] [--force]
 
@@ -28,6 +32,10 @@ OPTIONS:
   --target <LABEL>       Explicit target: //pkg:name, @repo//pkg:name, or :name
                          (relative to the package of --file)
   --whole-package        Use //pkg:all for the package of --file
+  --recursive            Use //pkg/... (package of --file and everything below)
+  --scope <S>            //... | //dir/... | any target pattern |
+                         view:<path/to/file.bazelproject>
+  --last                 Reuse the scope chosen last with `zbazel pick`
   --java-package <P>     Java package of the test/main class
   --outer-class <O>      Enclosing class for nested test classes
   --class <C>            Test or main class (simple name)
@@ -37,6 +45,7 @@ OPTIONS:
 
 ENVIRONMENT:
   ZBAZEL_BAZEL           Bazel binary (default: bazel, then bazelisk on PATH)
+  ZBAZEL_PICKER=builtin  Don't use fzf for `zbazel pick`
 ";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,6 +70,9 @@ struct Options {
     file: Option<PathBuf>,
     target: Option<String>,
     whole_package: bool,
+    recursive: bool,
+    scope: Option<String>,
+    last: bool,
     selector: JavaTestSelector,
     filter_style: Option<FilterStyle>,
     dry_run: bool,
@@ -86,6 +98,10 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
         eprint!("{USAGE}");
         return Ok(ExitCode::from(2));
     };
+    // `pick` takes a verb before its options.
+    if command == "pick" {
+        return pick_and_execute(rest);
+    }
     let opts = parse_options(rest)?;
     match command.as_str() {
         "build" => execute(Verb::Build, &opts),
@@ -137,6 +153,9 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
             "--file" => opts.file = non_empty(value("--file")?).map(PathBuf::from),
             "--target" => opts.target = non_empty(value("--target")?),
             "--whole-package" => opts.whole_package = true,
+            "--recursive" => opts.recursive = true,
+            "--scope" => opts.scope = non_empty(value("--scope")?),
+            "--last" => opts.last = true,
             "--java-package" => opts.selector.package = non_empty(value("--java-package")?),
             "--outer-class" => opts.selector.outer_class = non_empty(value("--outer-class")?),
             "--class" => opts.selector.class = non_empty(value("--class")?),
@@ -228,7 +247,7 @@ fn bazel_binary() -> String {
     "bazel".to_string()
 }
 
-fn which(binary: &str) -> Option<PathBuf> {
+pub(crate) fn which(binary: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     std::env::split_paths(&path)
         .map(|dir| dir.join(binary))
@@ -297,6 +316,28 @@ fn binary_targets(ctx: &Context, selector: &JavaTestSelector) -> Result<Vec<Stri
 }
 
 fn resolve_targets(verb: Verb, ctx: &Context, opts: &Options) -> Result<Vec<String>, String> {
+    let scope = match (&opts.scope, opts.last) {
+        (Some(s), _) => Some(s.clone()),
+        (None, true) => Some(
+            state::last_scope(&ctx.root)
+                .ok_or("no scope chosen yet in this workspace; run `zbazel pick build` first")?,
+        ),
+        (None, false) => None,
+    };
+    if let Some(scope) = scope {
+        if verb == Verb::Run {
+            return Err("`run` needs a single target, not a scope".to_string());
+        }
+        return scope::resolve(&ctx.root, &scope);
+    }
+    if opts.recursive {
+        let pkg = ctx.package_label()?;
+        return Ok(vec![if pkg == "//" {
+            "//...".to_string()
+        } else {
+            format!("{pkg}/...")
+        }]);
+    }
     if let Some(target) = &opts.target {
         if target.starts_with("//") || target.starts_with('@') {
             return Ok(vec![target.clone()]);
@@ -404,6 +445,36 @@ fn exec(mut command: Command) -> Result<ExitCode, String> {
         .status()
         .map_err(|e| format!("could not start Bazel: {e}"))?;
     Ok(ExitCode::from(status.code().unwrap_or(1) as u8))
+}
+
+/// `zbazel pick build|test`: choose a scope in the terminal, remember it,
+/// then build/test it.
+fn pick_and_execute(args: &[String]) -> Result<ExitCode, String> {
+    let (verb_arg, rest) = args
+        .split_first()
+        .ok_or("usage: zbazel pick build|test [-- <extra bazel flags>]")?;
+    let verb = match verb_arg.as_str() {
+        "build" => Verb::Build,
+        "test" => Verb::Test,
+        other => {
+            return Err(format!(
+                "zbazel pick: expected build or test, got '{other}'"
+            ))
+        }
+    };
+    let mut opts = parse_options(rest)?;
+    let ctx = Context::new(&opts)?;
+    eprintln!("Looking for subprojects in {} …", ctx.root.display());
+    let candidates = scope::candidates(&ctx.root);
+    let prompt = format!("bazel {}", verb.as_str());
+    let Some(index) = pick::choose(&candidates, &prompt)? else {
+        eprintln!("Nothing chosen.");
+        return Ok(ExitCode::SUCCESS);
+    };
+    let chosen = &candidates[index].value;
+    state::save_last_scope(&ctx.root, chosen);
+    opts.scope = Some(chosen.clone());
+    execute(verb, &opts)
 }
 
 fn print_targets(opts: &Options) -> Result<ExitCode, String> {
