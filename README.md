@@ -125,7 +125,7 @@ Formatting BUILD files with buildifier today (Zed settings):
   "languages": {
     "Bazel": {
       "formatter": {
-        "external": { "command": "buildifier", "arguments": ["--path={buffer_path}", "-"] }
+        "external": { "command": "buildifier", "arguments": ["--path={buffer_path}"] }
       }
     }
   }
