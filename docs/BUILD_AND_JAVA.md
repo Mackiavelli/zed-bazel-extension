@@ -499,6 +499,8 @@ Run against a slice of your real monorepo: one microservice + platform.
 
 ## 6. Iterations
 
+The itemized list of remaining work is [ROADMAP.md](ROADMAP.md).
+
 **Iteration 1 (built in this repo):** running Bazel from the editor.
 - Zed extension: `Bazel` language for BUILD/.bzl/MODULE.bazel (highlighting,
   outline of targets, brackets/indents), ▶ on every target in BUILD files

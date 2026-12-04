@@ -3,7 +3,8 @@
 Bazel support for [Zed](https://zed.dev), aimed at large multi-language
 monorepos with Java as the main language. Status: **iteration 2: Java support from Bazel** (on top of running Bazel
 from the editor). See [docs/ANALYSIS.md](docs/ANALYSIS.md) and
-[docs/BUILD_AND_JAVA.md](docs/BUILD_AND_JAVA.md) for the design and roadmap.
+[docs/BUILD_AND_JAVA.md](docs/BUILD_AND_JAVA.md) for the design, and
+[docs/ROADMAP.md](docs/ROADMAP.md) for what's left.
 
 ## What works now
 
@@ -216,20 +217,18 @@ Both Rust crates also run `cargo fmt --check` and `clippy -D warnings`.
 
 ## Not yet
 
-The detailed roadmap is in `docs/BUILD_AND_JAVA.md` §6. Main gaps:
+Everything still missing for a production extension (with importance,
+complexity and where the work happens) is in
+[docs/ROADMAP.md](docs/ROADMAP.md). The most visible gaps today:
 
-| Missing | Effect today | Planned |
-|---|---|---|
-| Build errors and failed tests as diagnostics | Errors only in the terminal (paths are clickable) | Iteration 3 (`bazel-ls` reading Bazel's build event stream) |
-| Automatic install of `zbazel` | `cargo install` by hand, `zbazel init` per worktree | With iteration 2: the extension downloads release binaries |
-| BUILD file intelligence: go to label, label/target completion, hover, find target | Highlighting and outline only | Iteration 3 |
-| Formatting BUILD files | Configure buildifier yourself (see below) | Built in with iteration 3 |
-| Fast ▶ (file → target cache) | Each ▶ runs a `bazel query` first and waits if a build holds the Bazel lock | Iteration 3 |
-| `.bazelrc` / `.bazelproject` syntax support | Plain text | Small, any time |
-| Ctrl+click into libraries outside the project view | Decompiled/read-only | Later |
-| Debugging (Java attach/launch) | None | Later |
-| Test results tree, target tree | Not possible in Zed today (no extension UI) | Terminal UI or generated views; see docs/ANALYSIS.md |
-| macOS | Untested | After Linux |
+- `zbazel` is installed by hand (`cargo install`); no prebuilt binaries yet.
+- Bazel build errors and failed tests appear only in the terminal (paths are
+  clickable), not as editor diagnostics.
+- BUILD files have highlighting, outline and ▶ buttons, but no label
+  navigation, completion or built-in formatting.
+- No Java debugging; Ctrl+click into libraries outside the project view opens
+  the source jar, not the workspace file.
+- Linux only so far; macOS untested.
 
 Formatting BUILD files with buildifier today (Zed settings):
 
