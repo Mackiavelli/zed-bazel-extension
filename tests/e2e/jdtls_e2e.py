@@ -233,7 +233,12 @@ def main():
             "rootUri": uri(workspace),
             "workspaceFolders": [{"uri": uri(workspace), "name": workspace.name}],
             "capabilities": {
-                "workspace": {"configuration": True, "workspaceFolders": True},
+                "workspace": {
+                    "configuration": True,
+                    "workspaceFolders": True,
+                    # Zed supports it; jdtls then registers its file watchers.
+                    "didChangeWatchedFiles": {"dynamicRegistration": True},
+                },
                 "textDocument": {
                     "definition": {"linkSupport": False},
                     "publishDiagnostics": {},

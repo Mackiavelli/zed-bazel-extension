@@ -642,19 +642,16 @@ pub fn sync(
     progress: &dyn Fn(&str),
 ) -> Result<SyncReport, String> {
     let view_file = root.join(java::VIEW_PATH);
-    match view_state(root) {
-        ViewState::Missing => {
-            return Err(format!(
-                "{} is missing; choose what to import with `zbazel java init`",
-                java::VIEW_PATH
-            ))
+    let problem = match view_state(root) {
+        ViewState::Missing => "is missing; choose what to import with `zbazel java init`",
+        ViewState::Empty => {
+            "imports nothing yet; choose a project view with `zbazel java init --view <file>` \
+             (or the task \"bazel: use project view for Java\")"
         }
-        ViewState::Empty => return Err(format!(
-            "{} imports nothing yet; choose a project view with `zbazel java init --view <file>` \
-                 (or the task \"bazel: use project view for Java\")",
-            java::VIEW_PATH
-        )),
-        ViewState::Ready => {}
+        ViewState::Ready => "",
+    };
+    if !problem.is_empty() {
+        return Err(format!("{} {problem}", java::VIEW_PATH));
     }
     let view = scope::read_project_view(root, &view_file)?;
     let patterns = scope::project_view_patterns(root, &view_file)?;
