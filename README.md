@@ -26,10 +26,8 @@ from the editor). See [docs/ANALYSIS.md](docs/ANALYSIS.md) and
     `build orders` to get `bazel build: //services/orders/...`. Listed: every
     package with everything below it, top-level areas (`//services/...`) and
     every `.bazelproject` file. Choosing one also makes it the "last chosen
-    subproject". New projects appear after running the task **"bazel: refresh
-    subproject list"** (it regenerates `.zed/tasks.json` only if zbazel wrote
-    it). The list is capped at 2000 subprojects (`zbazel init
-    --max-subprojects N`; the refresh task uses the default);
+    subproject". The list updates by itself when packages are added or
+    removed. It is capped at 2000 subprojects;
   - **choose a subproject…** (terminal): an interactive chooser in the task terminal
     listing `//...`, every `.bazelproject` file in the repo (IntelliJ's
     `.ijwb/` included) and every directory that contains packages
@@ -71,23 +69,20 @@ Setup:
 
 1. Install Zed's **Java** extension. It needs a recent JDK to run jdtls (see
    its docs; `lsp.jdtls.settings.java_home`). Lombok support is built in.
-2. Pick the slice of the monorepo to import (`zbazel` comes with the
-   extension, see [Installation](#installation-linux-macos-binaries-are-built-but-untested)):
-   ```sh
-   zbazel java init                       # uses .ijwb/.bazelproject or the only team view
-   zbazel java init --view tools/ide/orders.bazelproject   # or choose one
-   zbazel java sync                       # optional: the language server syncs automatically
-   ```
-   `java init` writes `.eclipse/.bazelproject` with `import <your view>`. In
-   Zed the same is available as tasks ("bazel: use project view for Java: …",
-   "bazel: sync Java projects (for jdtls)").
+2. Open the **monorepo root** in Zed and open a Java file. The project view
+   (the slice of the monorepo to import) is chosen automatically: your
+   `.ijwb/.bazelproject` if you have one, else the repository's only team
+   `.bazelproject`. With several team views, pick one with the task "bazel:
+   use project view for Java: …" (`task: spawn`); switching views later works
+   the same way. The chosen view is recorded in `.eclipse/.bazelproject`
+   (`import <view>`). (Terminal equivalents: `zbazel java init [--view
+   <file>]`, `zbazel java sync`.)
 3. Nothing to add to `.gitignore`: the first sync adds the generated files
    (`.project`, `.classpath`, `.settings/`, `.zbazel-out/`, `.eclipse/`) to
    the repository's local `.git/info/exclude`, which is never committed and
    is shared by all worktrees. (Already tracked files of those names are not
    affected.)
-4. Open the **monorepo root** in Zed and open a Java file.
-5. Recommended `.bazelrc` entries (also used by the sample in
+4. Recommended `.bazelrc` entries (also used by the sample in
    `testdata/java-monorepo`):
    ```
    build --output_groups=+_source_jars   # sources for dependencies outside the view
@@ -169,39 +164,38 @@ extension from a release tag.
    ```
 2. In Zed: command palette → `zed: install dev extension` → select the
    cloned folder. Zed builds the extension (the first build takes a minute).
-3. Open your monorepo root in Zed and open a Java or BUILD file. The extension
-   downloads `zbazel` for your platform from the
-   [v0.1.0 release](https://github.com/mackiavelli/zed-bazel-extension/releases/tag/v0.1.0)
-   (progress shows in the status bar) and starts it. If `~/.local/bin` is on
-   your `PATH` and no other `zbazel` is, it links `zbazel` there, so the
-   Bazel tasks and ▶ buttons can run it; otherwise a notification says what
-   to add to `PATH`.
-4. Bind the Java ▶ buttons to Bazel, once per monorepo checkout (or worktree):
-   ```sh
-   cd /path/to/monorepo && zbazel init
-   ```
-   This writes `.zed/tasks.json`. Project tasks take priority over the Java
-   extension's Maven/Gradle tasks. If the file already exists, the tasks are
-   printed instead; merge them by hand or use `zbazel init --force` (keeps a
-   `.bak`).
-5. Java: choose the project view if it isn't picked automatically
-   (`zbazel java init --view <file.bazelproject>`, or the task "bazel: use
-   project view for Java: …"). The sync then runs by itself; see
-   [Java support](#java-support-iteration-2).
-6. Recommended `.bazelrc` entry, so builds started from Zed and from your
-   terminal produce identical action keys (cache hits across worktrees too):
-   ```
-   build --incompatible_strict_action_env
-   ```
-7. Recommended Zed settings for a monorepo (`.zed/settings.json`):
-   ```json
-   { "file_scan_exclusions": ["**/.git", "**/bazel-*"] }
-   ```
+3. Open your monorepo root in Zed and open a Java or BUILD file. Everything
+   else happens by itself, with no commands to run:
+   - the extension downloads `zbazel` for your platform from the
+     [v0.1.0 release](https://github.com/mackiavelli/zed-bazel-extension/releases/tag/v0.1.0)
+     (progress shows in the status bar) and starts it;
+   - `zbazel` writes `.zed/tasks.json` for this checkout (hidden from git via
+     `.git/info/exclude`) and keeps it up to date as packages come and go:
+     ▶ next to Java tests and `main` methods runs Bazel, and `task: spawn`
+     lists build and test for every subproject. If your repository already
+     has a `.zed/tasks.json` that zbazel didn't write, it is left alone and a
+     notification explains the choice;
+   - for Java, it picks the project view (your `.ijwb/.bazelproject`, or the
+     repository's only team view) and syncs the Java projects. If there are
+     several team views, a notification asks you to pick one with the task
+     "bazel: use project view for Java: …" (`task: spawn`).
+4. Optional: if `~/.local/bin` is on your `PATH`, `zbazel` links itself
+   there so you can also use it in a terminal (`zbazel pick build`, …).
+5. Recommended (one-time repository configuration, not required):
+   - a `.bazelrc` entry, so builds started from Zed and from your terminal
+     produce identical action keys (cache hits across worktrees too):
+     ```
+     build --incompatible_strict_action_env
+     ```
+   - Zed settings for a monorepo (`.zed/settings.json`):
+     ```json
+     { "file_scan_exclusions": ["**/.git", "**/bazel-*"] }
+     ```
 
 **Updating:** check out the new tag (`git fetch --tags && git checkout
 vX.Y.Z`), then in Zed's Extensions page use "Rebuild" on the Bazel dev
 extension. The extension downloads the matching `zbazel` and updates the
-`~/.local/bin` link.
+`~/.local/bin` link and the tasks' path to it.
 
 **Settings** (Zed `settings.json`):
 
@@ -212,7 +206,8 @@ extension. The extension downloads the matching `zbazel` and updates the
       // Use your own zbazel instead of the downloaded one.
       "binary": { "path": "/path/to/zbazel" },
       "settings": {
-        "link_cli": true,               // link zbazel into ~/.local/bin for tasks
+        "link_cli": true,               // link zbazel into ~/.local/bin (terminal use)
+        "tasks": true,                  // keep .zed/tasks.json up to date
         "java": {
           "enabled": true,              // jdtls settings + auto sync
           "auto_sync": true

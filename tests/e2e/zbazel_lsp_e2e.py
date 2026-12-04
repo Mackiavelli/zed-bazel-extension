@@ -14,6 +14,7 @@ Standard library only.
 
 import argparse
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -120,6 +121,19 @@ def main():
             failures.append(f"startup sync didn't write {f}")
     if not any(m.get("method") == "client/registerCapability" for m in msgs):
         failures.append("no file watchers registered")
+    # .zed/tasks.json is generated without any command, calling zbazel by path.
+    tasks_file = ws / ".zed/tasks.json"
+    server.wait_for("tasks message", lambda m: any("Bazel tasks are set up" in s for s in shown(m)), timeout=60)
+    if not tasks_file.is_file():
+        failures.append(".zed/tasks.json was not generated")
+    else:
+        tasks = json.loads("\n".join(l for l in tasks_file.read_text().splitlines() if not l.startswith("//")))
+        commands = {t["command"] for t in tasks}
+        print("task commands:", commands, flush=True)
+        if len(commands) != 1 or not os.path.isabs(commands.pop()):
+            failures.append(f"tasks don't call zbazel by absolute path: {commands}")
+        if not any("java-test-method" in t.get("tags", []) for t in tasks):
+            failures.append("no task for the Java test ▶ button")
 
     # A new package inside the view.
     src = new_pkg / "src/main/java/com/acme/platform/extra"

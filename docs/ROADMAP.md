@@ -39,7 +39,6 @@ commit or pull request that delivered them.
 | 1.4 | Version handshake between extension and `zbazel`, with a clear message on mismatch | P1 | S | `ext` `zbazel` |
 | 1.5 | macOS support verified: Zed data paths, Bazel and bazelisk on the `PATH` Zed sees from the Dock, a macOS CI job | P1 | M | `zbazel` `ci` |
 | 1.6 | `zbazel doctor`: checks Bazel version, Java extension and proxy, project view, `.bazelrc` flags, Lombok; prints fixes | P1 | S–M | `zbazel` |
-| 1.7 | `zbazel init` per worktree is manual; run it (or offer it) automatically for new worktrees | P2 | S | `zbazel` `ext` |
 
 ## 2. Validation on the real monorepo
 
@@ -141,4 +140,5 @@ commit or pull request that delivered them.
 |---|---|---|
 | 1.1 | Prebuilt `zbazel` binaries per release (Linux x86_64/arm64 static, macOS arm64/x86_64), with SHA-256 checksums | v0.1.0, `.github/workflows/release.yml` |
 | 1.2 | Extension downloads the matching `zbazel` on first use (setting or `PATH` as fallback/override) and links it into `~/.local/bin` for tasks | v0.1.0 |
+| 1.7 | No manual commands: `.zed/tasks.json` generated and refreshed by the language server (tasks call zbazel by absolute path), project view chosen and Java synced automatically | after v0.1.0 |
 | 1.3 (part) | GPL-3.0-only LICENSE (accepted by the registry), versions checked against the release tag | v0.1.0 |

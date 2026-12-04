@@ -1,12 +1,15 @@
-//! `zbazel init`: writes `.zed/tasks.json` for a Bazel workspace.
+//! `.zed/tasks.json` for a Bazel workspace. The language server keeps it up
+//! to date by itself (`ensure`); `zbazel init` does the same by hand.
 //!
 //! The tasks bind to the runnable tags of Zed's Java extension
-//! (`java-test-method`, `java-test-class`, `java-main`, …). Project tasks
-//! take priority over the extension's own Maven/Gradle tasks, so the ▶
-//! buttons next to Java tests and main methods run Bazel instead.
+//! (`java-test-method`, `java-test-class`, `java-main`, …) and of this
+//! extension's BUILD files. Project tasks take priority over the extensions'
+//! own tasks, so the ▶ buttons next to Java tests and main methods run Bazel
+//! instead of Maven/Gradle. Tasks call zbazel by its absolute path, so they
+//! work whether or not zbazel is on `PATH`.
 
-use std::path::Path;
-use std::process::ExitCode;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode, Stdio};
 
 use crate::scope::{self, Candidate};
 use crate::workspace;
@@ -34,6 +37,23 @@ const CLASS: &str = "--class=$ZED_CUSTOM_java_class_name";
 const METHOD: &str = "--method=$ZED_CUSTOM_java_method_name";
 
 const TASKS: &[Task] = &[
+    // ▶ on targets in BUILD files (same labels as the extension's language
+    // tasks, which only work with zbazel on PATH).
+    Task {
+        label: "bazel build :$ZED_CUSTOM_bazel_target_name",
+        args: &["build", FILE, "--target=:$ZED_CUSTOM_bazel_target_name"],
+        tags: &["bazel-target"],
+    },
+    Task {
+        label: "bazel test :$ZED_CUSTOM_bazel_target_name",
+        args: &["test", FILE, "--target=:$ZED_CUSTOM_bazel_target_name"],
+        tags: &["bazel-test"],
+    },
+    Task {
+        label: "bazel run :$ZED_CUSTOM_bazel_target_name",
+        args: &["run", FILE, "--target=:$ZED_CUSTOM_bazel_target_name"],
+        tags: &["bazel-binary"],
+    },
     Task {
         label: "bazel test $ZED_CUSTOM_java_class_name#$ZED_CUSTOM_java_method_name",
         args: &["test", FILE, PKG, OUTER, CLASS, METHOD],
@@ -158,10 +178,10 @@ fn json_list(items: &[&str]) -> String {
     )
 }
 
-fn render_task(label: &str, args: &[&str], tags: &[&str]) -> String {
+fn render_task(command: &str, label: &str, args: &[&str], tags: &[&str]) -> String {
     let mut out = String::from("  {\n");
     out.push_str(&format!("    \"label\": {},\n", json_string(label)));
-    out.push_str("    \"command\": \"zbazel\",\n");
+    out.push_str(&format!("    \"command\": {},\n", json_string(command)));
     out.push_str(&format!("    \"args\": {},\n", json_list(args)));
     out.push_str("    \"cwd\": \"$ZED_WORKTREE_ROOT\",\n");
     if !tags.is_empty() {
@@ -177,14 +197,18 @@ fn render_task(label: &str, args: &[&str], tags: &[&str]) -> String {
 /// Renders `.zed/tasks.json`: the fixed tasks, then one build and one test
 /// task per subproject so Zed's task picker works as a project list
 /// (type e.g. `build orders`).
-pub fn render(subprojects: &[Candidate]) -> String {
+pub fn render(subprojects: &[Candidate], command: &str) -> String {
     let mut out = format!(
         "{MARKER} Runs Bazel builds and tests from Zed.\n\
+         // Kept up to date by the Bazel extension (zbazel's language server); local to\n\
+         // this checkout and hidden from git. Delete it to stop that: zbazel then\n\
+         // leaves a .zed/tasks.json it didn't write alone.\n\
          // Tasks with \"tags\" replace the Java extension's Maven/Gradle actions on the ▶ buttons.\n\
          // \"bazel build: //…\" / \"bazel test: //…\" entries list the subprojects: open the task\n\
-         // picker and type e.g. `build orders`. Refresh the list with the task\n\
-         // \"bazel: refresh subproject list\" (overwrites this file; a .bak copy is kept).\n[\n"
+         // picker and type e.g. `build orders`.\n[\n"
     );
+    let render_task =
+        |label: &str, args: &[&str], tags: &[&str]| render_task(command, label, args, tags);
     let mut tasks: Vec<String> = TASKS
         .iter()
         .map(|t| render_task(t.label, t.args, t.tags))
@@ -215,6 +239,86 @@ pub fn render(subprojects: &[Candidate]) -> String {
     out
 }
 
+/// The command tasks run: this zbazel's absolute path (the extension's
+/// download isn't on PATH), or plain `zbazel` if the path has whitespace
+/// (Zed passes the command to the shell).
+pub fn task_command() -> String {
+    std::env::current_exe()
+        .ok()
+        .map(|p| std::fs::canonicalize(&p).unwrap_or(p))
+        .map(|p| p.to_string_lossy().into_owned())
+        .filter(|p| !p.chars().any(char::is_whitespace))
+        .unwrap_or_else(|| "zbazel".to_string())
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Ensured {
+    Created,
+    Updated,
+    Unchanged,
+    /// A `.zed/tasks.json` zbazel didn't write: left alone.
+    NotOurs,
+}
+
+/// Creates or refreshes `.zed/tasks.json` if zbazel owns it (or it doesn't
+/// exist), and hides it from git. Used by the language server.
+pub fn ensure(root: &Path, command: &str) -> Result<Ensured, String> {
+    let tasks_path = root.join(".zed/tasks.json");
+    let existing = std::fs::read_to_string(&tasks_path).ok();
+    if existing.as_ref().is_some_and(|c| !c.starts_with(MARKER)) {
+        return Ok(Ensured::NotOurs);
+    }
+    let (subprojects, _) = scope::subprojects(&scope::discover(root), MAX_SUBPROJECT_TASKS);
+    let content = render(&subprojects, command);
+    let outcome = match &existing {
+        Some(c) if *c == content => Ensured::Unchanged,
+        Some(_) => Ensured::Updated,
+        None => Ensured::Created,
+    };
+    if outcome != Ensured::Unchanged {
+        std::fs::create_dir_all(root.join(".zed")).map_err(|e| e.to_string())?;
+        std::fs::write(&tasks_path, content)
+            .map_err(|e| format!("{}: {e}", tasks_path.display()))?;
+    }
+    exclude_from_git(root, &tasks_path);
+    Ok(outcome)
+}
+
+const GIT_EXCLUDE_MARKER: &str = "# zbazel: generated Zed tasks";
+
+/// Hides the generated tasks file from git (`.git/info/exclude`), unless git
+/// already tracks it.
+fn exclude_from_git(root: &Path, tasks_path: &Path) {
+    let git = |args: &[&str]| {
+        Command::new("git")
+            .current_dir(root)
+            .args(args)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+    };
+    if git(&["ls-files", "--error-unmatch", &tasks_path.to_string_lossy()]).is_some() {
+        return; // tracked
+    }
+    let Some(out) = git(&["rev-parse", "--git-path", "info/exclude"]) else {
+        return;
+    };
+    let path: PathBuf = root.join(String::from_utf8_lossy(&out.stdout).trim());
+    let mut content = std::fs::read_to_string(&path).unwrap_or_default();
+    if content.contains(GIT_EXCLUDE_MARKER) {
+        return;
+    }
+    if !content.is_empty() && !content.ends_with('\n') {
+        content.push('\n');
+    }
+    content.push_str(GIT_EXCLUDE_MARKER);
+    content.push_str("\n.zed/tasks.json\n");
+    path.parent().map(std::fs::create_dir_all);
+    let _ = std::fs::write(&path, content);
+}
+
 pub fn run(
     dir: Option<&Path>,
     force: bool,
@@ -237,7 +341,7 @@ pub fn run(
             subprojects.len()
         );
     }
-    let content = render(&subprojects);
+    let content = render(&subprojects, &task_command());
 
     if tasks_path.exists() {
         let ours = std::fs::read_to_string(&tasks_path)
@@ -279,7 +383,7 @@ mod tests {
 
     #[test]
     fn render_mentions_all_java_tags() {
-        let out = render(&[]);
+        let out = render(&[], "zbazel");
         for tag in [
             "java-test-method",
             "java-test-method-nested",
@@ -325,7 +429,10 @@ mod tests {
 
     #[test]
     fn generated_tasks_survive_zed_substitution() {
-        let method_task = &TASKS[0];
+        let method_task = TASKS
+            .iter()
+            .find(|t| t.tags.contains(&"java-test-method"))
+            .unwrap();
         // Non-nested test in the default package: both optional variables are missing.
         let args = zed_substitute(
             method_task.args,
@@ -360,6 +467,49 @@ mod tests {
         assert_eq!(
             opts.selector.binary_class_name().as_deref(),
             Some("com.acme.FooTest$WhenEmpty")
+        );
+    }
+
+    #[test]
+    fn ensure_creates_refreshes_and_respects_foreign_files() {
+        let root = std::env::temp_dir().join(format!("zbazel-tasks-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("services/orders")).unwrap();
+        std::fs::write(root.join("MODULE.bazel"), "").unwrap();
+        std::fs::write(root.join("services/orders/BUILD.bazel"), "").unwrap();
+        let git = |args: &[&str]| {
+            Command::new("git")
+                .current_dir(&root)
+                .args(args)
+                .output()
+                .ok()
+        };
+        let has_git = git(&["init", "-q"]).is_some_and(|o| o.status.success());
+
+        assert_eq!(ensure(&root, "/opt/zbazel").unwrap(), Ensured::Created);
+        let tasks = std::fs::read_to_string(root.join(".zed/tasks.json")).unwrap();
+        assert!(tasks.contains("\"command\": \"/opt/zbazel\""));
+        assert!(tasks.contains("bazel build: //services/orders/..."));
+        assert!(tasks.contains("\"bazel-target\""));
+        assert_eq!(ensure(&root, "/opt/zbazel").unwrap(), Ensured::Unchanged);
+
+        // A new package, or a new zbazel path after an update: refreshed.
+        std::fs::create_dir_all(root.join("services/billing")).unwrap();
+        std::fs::write(root.join("services/billing/BUILD"), "").unwrap();
+        assert_eq!(ensure(&root, "/opt/zbazel").unwrap(), Ensured::Updated);
+        assert_eq!(ensure(&root, "/opt/v2/zbazel").unwrap(), Ensured::Updated);
+
+        if has_git {
+            let status = git(&["status", "--porcelain", "-uall"]).unwrap();
+            let status = String::from_utf8_lossy(&status.stdout);
+            assert!(!status.contains("tasks.json"), "{status}");
+        }
+
+        std::fs::write(root.join(".zed/tasks.json"), "[]").unwrap();
+        assert_eq!(ensure(&root, "/opt/zbazel").unwrap(), Ensured::NotOurs);
+        assert_eq!(
+            std::fs::read_to_string(root.join(".zed/tasks.json")).unwrap(),
+            "[]"
         );
     }
 

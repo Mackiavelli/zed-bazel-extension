@@ -29,7 +29,7 @@ use std::time::{Duration, Instant, SystemTime};
 use serde_json::{json, Value};
 
 use crate::java_sync::{self, BazelOutput, SyncReport, ViewState};
-use crate::{cli_link, java, jdtls_link, scope, workspace};
+use crate::{cli_link, init, java, jdtls_link, scope, workspace};
 
 /// Runs a sync; a trait so tests don't need Bazel.
 pub trait Syncer: Send + Sync {
@@ -216,6 +216,8 @@ struct Session {
     /// Link zbazel into ~/.local/bin for Zed's tasks (the Zed extension sets
     /// `link_cli: true` unless the user turned it off).
     link_cli: bool,
+    /// Keep `.zed/tasks.json` up to date (`tasks: false` turns it off).
+    manage_tasks: bool,
     progress: bool,
     watchers: bool,
 }
@@ -283,6 +285,10 @@ fn session_from(params: &Value) -> Session {
             .pointer("/initializationOptions/link_cli")
             .and_then(Value::as_bool)
             .unwrap_or(false),
+        manage_tasks: params
+            .pointer("/initializationOptions/tasks")
+            .and_then(Value::as_bool)
+            .unwrap_or(true),
         progress: capability("/capabilities/window/workDoneProgress"),
         watchers: capability("/capabilities/workspace/didChangeWatchedFiles/dynamicRegistration"),
     }
@@ -480,20 +486,18 @@ fn link_cli(client: &Client) {
         cli_link::Linked::Created(link) => client.show(
             MSG_INFO,
             &format!(
-                "zbazel is now on PATH as {} (a link to the extension's copy), so the Bazel \
-                 tasks and ▶ buttons can run it.",
+                "zbazel is now on PATH as {} (a link to the extension's copy), for use in a \
+                 terminal.",
                 link.display()
             ),
         ),
         cli_link::Linked::Updated(link) => {
             client.log(MSG_INFO, &format!("zbazel: updated {}", link.display()))
         }
-        cli_link::Linked::NotOnPath { suggested } => client.show(
-            MSG_WARNING,
+        cli_link::Linked::NotOnPath { suggested } => client.log(
+            MSG_INFO,
             &format!(
-                "The Bazel tasks and ▶ buttons run `zbazel` from PATH, but it isn't on PATH. \
-                 Add {} to PATH (zbazel then links itself there), or link {} into a directory \
-                 on PATH.",
+                "zbazel: not linked onto PATH ({} isn't on PATH); tasks use {} directly",
                 suggested.display(),
                 exe.display()
             ),
@@ -517,17 +521,6 @@ fn start_auto_sync(
     let Some(root) = session.root.clone() else {
         return;
     };
-    if session.watchers {
-        let watchers: Vec<Value> = WATCHED.iter().map(|g| json!({"globPattern": g})).collect();
-        client.request(
-            "client/registerCapability",
-            json!({"registrations": [{
-                "id": "zbazel-sync-inputs",
-                "method": "workspace/didChangeWatchedFiles",
-                "registerOptions": {"watchers": watchers}
-            }]}),
-        );
-    }
     if java_sync::view_state(&root) == ViewState::Missing {
         if let Err(e) = java::ensure(&root, None, false) {
             client.log(MSG_ERROR, &format!("zbazel java init: {e}"));
@@ -549,6 +542,69 @@ fn start_auto_sync(
     std::thread::spawn(move || poller(root, tx, stop, timing.poll));
 }
 
+fn register_watchers(client: &Client) {
+    let watchers: Vec<Value> = WATCHED.iter().map(|g| json!({"globPattern": g})).collect();
+    client.request(
+        "client/registerCapability",
+        json!({"registrations": [{
+            "id": "zbazel-sync-inputs",
+            "method": "workspace/didChangeWatchedFiles",
+            "registerOptions": {"watchers": watchers}
+        }]}),
+    );
+}
+
+/// Keeps `.zed/tasks.json` up to date: at startup, then (debounced) when
+/// packages or project views are added or removed.
+fn tasks_worker(rx: mpsc::Receiver<()>, client: Client, root: PathBuf, debounce: Duration) {
+    let command = init::task_command();
+    let mut first = true;
+    loop {
+        if !first {
+            if rx.recv().is_err() {
+                return;
+            }
+            while rx.recv_timeout(debounce).is_ok() {}
+        }
+        match init::ensure(&root, &command) {
+            Ok(init::Ensured::Created) => client.show(
+                MSG_INFO,
+                "Bazel tasks are set up for this checkout (.zed/tasks.json, hidden from git): \
+                 ▶ next to Java tests and main methods runs Bazel, and `task: spawn` lists \
+                 build and test for every subproject.",
+            ),
+            Ok(init::Ensured::Updated) => client.log(MSG_INFO, "zbazel: updated .zed/tasks.json"),
+            Ok(init::Ensured::NotOurs) if first => client.show(
+                MSG_WARNING,
+                ".zed/tasks.json wasn't written by zbazel, so it is left as it is and ▶ next to \
+                 Java tests keeps running Maven/Gradle. To run Bazel there, rename or delete \
+                 that file (zbazel then generates its own) or copy zbazel's tasks into it.",
+            ),
+            Ok(_) => {}
+            Err(e) => client.log(MSG_WARNING, &format!("zbazel: .zed/tasks.json: {e}")),
+        }
+        first = false;
+    }
+}
+
+/// A package or project view was added or removed (the task list changes).
+fn changes_structure(root: &Path, params: &Value) -> bool {
+    params
+        .get("changes")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|c| matches!(c.get("type").and_then(Value::as_u64), Some(1 | 3)))
+        .filter_map(|c| c.get("uri").and_then(Value::as_str).and_then(uri_to_path))
+        .any(|p| {
+            is_sync_input(root, &p)
+                && p.file_name().is_some_and(|n| {
+                    let n = n.to_string_lossy();
+                    n == "BUILD" || n == "BUILD.bazel" || n.ends_with(".bazelproject")
+                })
+        })
+}
+
 fn changed_paths(params: &Value) -> Vec<PathBuf> {
     params
         .get("changes")
@@ -568,6 +624,7 @@ pub fn run(
     let client = Client::new(output);
     let (tx, rx) = mpsc::channel::<Event>();
     let mut rx = Some(rx);
+    let mut tasks_tx: Option<Sender<()>> = None;
     let stop = Arc::new(AtomicBool::new(false));
     let mut session = Session::default();
     let mut shutdown_requested = false;
@@ -607,6 +664,16 @@ pub fn run(
                 if session.link_cli {
                     link_cli(&client);
                 }
+                if session.watchers && (session.auto_sync || session.manage_tasks) {
+                    register_watchers(&client);
+                }
+                if let Some(root) = session.root.clone().filter(|_| session.manage_tasks) {
+                    let (ttx, trx) = mpsc::channel();
+                    tasks_tx = Some(ttx);
+                    let client = client.clone();
+                    let debounce = timing.debounce;
+                    std::thread::spawn(move || tasks_worker(trx, client, root, debounce));
+                }
                 if session.auto_sync {
                     if let Some(rx) = rx.take() {
                         let (client, session, syncer) =
@@ -630,6 +697,11 @@ pub fn run(
                 if let Some(root) = session.root.as_deref().filter(|_| session.auto_sync) {
                     if paths.iter().any(|p| is_sync_input(root, p)) {
                         let _ = tx.send(Event::Trigger);
+                    }
+                }
+                if let (Some(root), Some(ttx)) = (session.root.as_deref(), &tasks_tx) {
+                    if changes_structure(root, &params) {
+                        let _ = ttx.send(());
                     }
                 }
             }
@@ -867,9 +939,12 @@ mod tests {
             "2 Java projects from 3 targets (2 updated)"
         );
         let shown = methods(&m, "window/showMessage");
-        assert!(shown[0]["params"]["message"]
-            .to_string()
-            .contains("New Java projects: platform"));
+        assert!(
+            shown.iter().any(|v| v["params"]["message"]
+                .to_string()
+                .contains("New Java projects: platform")),
+            "{shown:#?}"
+        );
 
         // A burst of BUILD changes gives one sync; other files none.
         let uri = |p: &str| format!("file://{}/{p}", root.display());
@@ -901,6 +976,41 @@ mod tests {
         assert_eq!(server.calls(), 4);
         let (code, _) = server.stop();
         assert_eq!(code, ExitCode::SUCCESS);
+    }
+
+    #[test]
+    fn keeps_zed_tasks_up_to_date() {
+        let root = workspace("tasks", "directories:\n  a\n");
+        std::fs::create_dir_all(root.join("services/orders")).unwrap();
+        std::fs::write(root.join("services/orders/BUILD.bazel"), "").unwrap();
+        let mut server = Server::start();
+        server.initialize(&root);
+        let tasks = root.join(".zed/tasks.json");
+        server.out.wait_for("tasks message", |m| {
+            methods(m, "window/showMessage").iter().any(|v| {
+                v["params"]["message"]
+                    .to_string()
+                    .contains("Bazel tasks are set up")
+            })
+        });
+        let content = std::fs::read_to_string(&tasks).unwrap();
+        assert!(content.contains("bazel build: //services/orders/..."));
+        assert!(content.contains("\"java-test-method\""));
+
+        // A new package: the task list is refreshed.
+        std::fs::create_dir_all(root.join("services/billing")).unwrap();
+        std::fs::write(root.join("services/billing/BUILD"), "").unwrap();
+        server.send(json!({"jsonrpc":"2.0","method":"workspace/didChangeWatchedFiles","params":{
+            "changes":[{"uri": format!("file://{}/services/billing/BUILD", root.display()), "type": 1}]}}));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !std::fs::read_to_string(&tasks)
+            .unwrap()
+            .contains("//services/billing/...")
+        {
+            assert!(Instant::now() < deadline, "tasks.json not refreshed");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(server.stop().0, ExitCode::SUCCESS);
     }
 
     #[test]
