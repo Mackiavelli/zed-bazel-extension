@@ -783,8 +783,9 @@ pub fn run(dir: Option<&Path>, extra: &[String]) -> Result<ExitCode, String> {
     match jdtls_link::apply(&dirs, &root, &report.added_dirs, &report.removed_dirs) {
         jdtls_link::Outcome::NothingToDo => {}
         jdtls_link::Outcome::Sent => eprintln!(
-            "zbazel: jdtls is importing the new projects ({}) and dropping removed ones.",
-            report.added.join(", ")
+            "zbazel: told jdtls: {} new, {} removed projects.",
+            report.added_dirs.len(),
+            report.removed_dirs.len()
         ),
         outcome => {
             if let jdtls_link::Outcome::Failed(e) = outcome {

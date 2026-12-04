@@ -115,11 +115,17 @@ half-edited Java file can't make it fail) and builds the jars of libraries
 outside the view. Bazel runs one command at a time, so a build or test you
 start while a sync runs waits for it.
 
-Changed projects are picked up by jdtls automatically. jdtls only imports
-**new** projects (a new Java package in the view, or a changed view) when it
-starts, so for those you get a notification: restart the Java language server
-(`editor: restart language server`). This is checked in CI: jdtls 1.63 does
-not import a project created while it runs, even with its file watchers. The sync never overwrites a `.project`
+Changed projects are picked up by jdtls automatically. New and removed
+projects too, without restarting anything: jdtls only imports projects by
+itself at startup, so after a sync zbazel tells the running jdtls which
+projects to import or drop (`java.project.changeImportedProjects`). It reaches
+jdtls through the local HTTP port of `java-lsp-proxy`, the process Zed's Java
+extension runs jdtls behind. CI checks this with the released proxy: a
+package added while jdtls runs is imported and compiles, and removing it drops
+the project. If jdtls can't be reached (e.g. a future Java extension release
+changes the proxy), you get a notification to restart the Java language server
+instead (`editor: restart language server`).
+The sync never overwrites a `.project`
 it didn't write, and removes the projects it generated earlier that left the
 view. `zbazel java sync` and the task "bazel: sync Java projects (for jdtls)"
 still work for a manual sync.

@@ -283,10 +283,21 @@ them on the next green run.
    `window/showMessage` (the same warning isn't repeated), Bazel output in
    `.eclipse/zbazel/sync.log`.
 
-Known limits, to revisit if they matter in the real monorepo: new projects
-need a jdtls restart (checked in CI: jdtls 1.63 registers watchers for
-`.project`/`.classpath` but only imports projects at startup; zbazel shows a
-notification); generated sources
+6. **New/removed projects without a restart.** jdtls 1.63 registers watchers
+   for `.project`/`.classpath` but only imports projects at startup (checked in
+   CI). After a sync that added or removed projects, zbazel sends
+   `workspace/executeCommand java.project.changeImportedProjects` with
+   `[[new .project URIs], [], [removed project folder URIs]]` (a background
+   job in jdtls). zbazel isn't jdtls's client, so it goes through the Java
+   extension's `java-lsp-proxy`, which forwards HTTP `POST {method, params}`
+   on 127.0.0.1 to jdtls; its port is in
+   `<Zed extensions work dir>/java/proxy/<sha1(worktree root)>`. This is an
+   internal interface of that extension (it uses it itself, "until
+   zed_extension_api provides the ability to send LSP requests"), so it can
+   change: CI pins nothing and tests the latest released proxy, and zbazel
+   falls back to a restart notification.
+
+Known limits, to revisit if they matter in the real monorepo: generated sources
 (annotation processors other than Lombok) are not attached yet; the
 runtime classpath (debugging) isn't modelled; jdtls's project scan has a
 depth limit, so very deep packages may need checking.

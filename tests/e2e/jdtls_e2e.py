@@ -204,7 +204,7 @@ def new_project_check(client, workspace, proxy_dir):
     )
     try:
         out = zbazel_sync(workspace, proxy_dir)
-        if proxy_dir and "jdtls is importing" not in out:
+        if proxy_dir and "told jdtls: 1 new" not in out:
             failures.append("zbazel java sync did not reach jdtls through the proxy")
         imported = wait_projects(client, lambda ps: any("platform/extra" in p for p in ps))
         print(f"new project imported without restart: {imported}", flush=True)
