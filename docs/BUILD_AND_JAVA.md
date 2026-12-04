@@ -14,6 +14,14 @@ Sources checked: Zed `main` (e0c88ef), `zed-extensions/java` (v6.8.31,
 including its `java-lsp-proxy`), and `salesforce/bazel-eclipse`
 (the Bazel JDT Language Server, "BJLS", updated June 2026).
 
+> **Decision (iteration 2):** BJLS was tried first and dropped. Its published
+> build (April 2025) needs an OSGi bundle current jdtls no longer ships, its
+> aspects fail on Bazel 9 with bzlmod, and its source build is broken. Java
+> support is instead **our own aspect plus generated Eclipse projects**
+> (§2.3), imported by unmodified jdtls. The BJLS sections below are kept as
+> the record of that evaluation; if the own approach shows gaps, fixing BJLS
+> is the fallback.
+
 ## 0. Target setup (decided)
 
 | Topic | Decision | Consequence for the design |
@@ -231,7 +239,45 @@ them on the next green run.
 | Test vs main classpath | test targets | mapped per project |
 | Runtime classpath (debug/launch) | transitive runtime jars | aspect |
 
-### 2.2 Recommendation: reuse BJLS inside the Java extension's jdtls
+### 2.3 Chosen: own aspect + generated Eclipse projects (`zbazel java sync`)
+
+1. `zbazel java sync` writes `java_info.bzl` (embedded in the binary) to
+   `.eclipse/zbazel/` and runs `bazel build --aspects=…%zbazel_java_info
+   --output_groups=zbazel_java_info,zbazel_java_jars --keep_going` on the
+   project view's target patterns, with a build event file. Same server,
+   output base and caches as the terminal.
+2. The aspect follows `deps`, `exports` and `runtime_deps`. For each target
+   with `JavaInfo` it writes `<name>.zbazel-java.json`: label (aliases
+   resolved), kind, package, repository, `.java` sources, dependency labels,
+   `java_outputs` (class jar, compile jar, source jars) and the toolchain's
+   `source_version`. Its output groups make Bazel build the JSON files and
+   every jar/source jar of the closure.
+3. zbazel reads the JSON files named in the build events and generates one
+   Eclipse project per package of the main repository that is in the view and
+   has Java sources (project-per-package):
+   - source folders from `package` declarations; folders only used by
+     `*_test` targets get the `test` attribute;
+   - classpath = closure over `deps`/`exports`: in-view packages become
+     project references (source navigation, live edits), everything else
+     the class jar (fallback: compile jar) with the first source jar attached;
+     paths under `external/` resolve against the output base, others against
+     the execution root;
+   - `.settings/org.eclipse.jdt.core.prefs` with the language level;
+   - a marker in each generated file; hand-written `.project` files are never
+     overwritten; files are only rewritten when they change; projects that
+     left the view are removed (`.eclipse/zbazel/projects.txt`).
+4. The extension only sets jdtls options: Maven/Gradle import off,
+   `bazel-*` symlinks excluded from the import scan (they show the source tree
+   a second time), `updateBuildConfiguration: automatic`. Lombok is the Java
+   extension's javaagent.
+
+Known limits, to revisit if they matter in the real monorepo: sync is manual
+(task or CLI); new projects need a language-server restart; generated sources
+(annotation processors other than Lombok) are not attached yet; the
+runtime classpath (debugging) isn't modelled; jdtls's project scan has a
+depth limit, so very deep packages may need checking.
+
+### 2.2 Evaluated first: BJLS inside the Java extension's jdtls (dropped)
 
 BJLS (Salesforce, EPL-2.0) is a set of jdtls plugin bundles. It provides
 exactly this:
@@ -381,11 +427,11 @@ keep it as an optional later item.
 
 | Piece | Build / reuse | Effort |
 |---|---|---|
-| Zed extension: BUILD/Starlark language, tasks, runnables, settings injection into jdtls, BJLS + pinned jdtls download | **Build** (Rust/WASM) | S–M |
+| Zed extension: BUILD/Starlark language, tasks, runnables, settings injection into jdtls | **Build** (Rust/WASM) | S–M |
 | `zbazel` helper (owning target, test filter, exec Bazel + BEP) | **Build** | S |
 | `.zed/tasks.json` generator (Java tag bindings) + recommended `.zed/settings.json` | **Build** (part of `zbazel init`) | S |
 | BEP → diagnostics | **Build** (`bazel-ls`) | M |
-| Java project import, classpath, project-to-project wiring, source jars, generated code | **Reuse BJLS** (fallback: generate Eclipse projects ourselves) | Prototype S, fallback L |
+| Java project import, classpath, project-to-project wiring, source jars | **Build**: aspect + `zbazel java sync` (Eclipse projects); BJLS evaluated and dropped | M |
 | Java language features (completion, navigation, refactoring) | **Reuse** jdtls through the Java extension | — |
 | Java test debugging | Prototype, then locator | M |
 
@@ -399,8 +445,8 @@ Run against a slice of your real monorepo: one microservice + platform.
    (macOS).
 2. **Test from gutter**: ▶ on a JUnit method runs exactly that method via
    `--test_filter`. The second run doesn't re-analyze.
-3. **BJLS in Zed**: jdtls with the BJLS bundles (pinned jdtls) imports the
-   project view; no red errors in the service.
+3. **Java import in Zed**: after `zbazel java sync`, jdtls imports the
+   generated projects; no red errors in the service.
 4. **Cross-project Ctrl+click**: from the service into a platform class opens
    `platform/.../X.java` (a `file://` URI, editable); find-references from
    the platform class lists usages in the service.
@@ -424,10 +470,11 @@ Run against a slice of your real monorepo: one microservice + platform.
 - `zbazel init`: writes `.zed/tasks.json` so the Java extension's ▶ buttons
   (test method/class, main) run Bazel.
 
-**Iteration 2:** Java language support from Bazel. jdtls + BJLS bundles
-(pinned jdtls), import driven by the existing `.bazelproject` files, Maven/Gradle
-importers off, Lombok via the Java extension. Includes in-view cross-project
-navigation (platform ↔ services) as a by-product.
+**Iteration 2 (built):** Java language support from Bazel. `zbazel java sync`
+(own aspect → Eclipse projects, §2.3) driven by the existing `.bazelproject`
+files, stock jdtls, Maven/Gradle importers off, Lombok via the Java extension.
+Includes in-view cross-project navigation (platform ↔ services) through
+project references.
 
 **Iteration 3:** `bazel-ls`: BEP → diagnostics (compile errors, failed tests at
 the failing line), label navigation/completion in BUILD files, cached

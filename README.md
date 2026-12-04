@@ -47,48 +47,68 @@ Java files get their classpath from Bazel: imports of Bazel dependencies
 resolve, Lombok works, and Ctrl+click on a class from another project in the
 project view (e.g. the shared platform library) opens its real source file.
 
-How it works: Zed's Java extension runs jdtls. This extension adds the
-[Bazel JDT Language Server](https://github.com/salesforce/bazel-eclipse) bundles
-to it (downloaded on first use) and turns off its Maven/Gradle importers. jdtls
-then imports what `.eclipse/.bazelproject` lists, running Bazel with the
-IntelliJ aspects to compute classpaths, using the same Bazel server and caches
-as your terminal.
+How it works: `zbazel java sync` builds the project view's targets with a
+small Bazel aspect (shipped inside `zbazel`), which reports the sources,
+dependencies and jars of every Java target, and builds those jars. From that it
+writes a standard Eclipse project per Bazel package with Java sources
+(`.project`, `.classpath`, `.settings/org.eclipse.jdt.core.prefs` with the
+toolchain's language level). Zed's Java extension runs unmodified jdtls,
+which imports these projects natively. This extension only adjusts jdtls
+settings (Maven/Gradle import off, Bazel's `bazel-*` symlinks excluded,
+classpath changes applied without asking).
+
+- Dependencies **inside the project view** become project references: jdtls
+  compiles them from source, so navigation opens the real files and edits in
+  the platform library are visible in a service immediately.
+- Dependencies **outside the view** (other libraries in the monorepo, Maven
+  jars) are the jars Bazel built, with their source jars attached.
+- Source folders come from the `package` declarations
+  (`src/main/java`, `src/test/java`, …); folders used only by `*_test` targets
+  are marked as test sources.
 
 Setup:
 
 1. Install Zed's **Java** extension. It needs a recent JDK to run jdtls (see
-   its docs; `lsp.jdtls.settings.java_home`).
-2. Install `zbazel` (below) and pick the slice of the monorepo to import:
+   its docs; `lsp.jdtls.settings.java_home`). Lombok support is built in.
+2. Install `zbazel` (below), pick the slice of the monorepo to import, and sync:
    ```sh
    zbazel java init                       # uses .ijwb/.bazelproject or the only team view
    zbazel java init --view tools/ide/orders.bazelproject   # or choose one
+   zbazel java sync                       # build + write the Eclipse projects
    ```
-   This writes `.eclipse/.bazelproject` with `import <your view>`. Add
-   `.eclipse/` to `.gitignore`. In Zed the same is available as tasks
-   ("bazel: use project view for Java: …"). If you skip this step, the
-   extension runs `zbazel java init` itself before jdtls starts, and it never
-   lets jdtls import the whole repository: without a project view, Bazel
-   support stays off.
-3. Open the **monorepo root** in Zed and open a Java file. The first import
-   runs a Bazel build of the view's targets and can take a while.
-4. Recommended `.bazelrc` entries (also used by the sample in
+   `java init` writes `.eclipse/.bazelproject` with `import <your view>`. In
+   Zed the same is available as tasks ("bazel: use project view for Java: …",
+   "bazel: sync Java projects (for jdtls)").
+3. Add the generated files to `.gitignore`:
+   ```
+   .project
+   .classpath
+   .settings/
+   .zbazel-out/
+   .eclipse/
+   ```
+4. Open the **monorepo root** in Zed and open a Java file.
+5. Recommended `.bazelrc` entries (also used by the sample in
    `testdata/java-monorepo`):
    ```
    build --output_groups=+_source_jars   # sources for dependencies outside the view
    common --explicit_java_test_deps       # no implicit JUnit on the classpath
+   build --nojava_header_compilation      # needed for Lombok with Bazel
    ```
 
-The import follows changes to `BUILD` and `MODULE.bazel` files automatically.
-After switching the project view, restart the language server
-(`editor: restart language server`).
+Re-run the sync after changing `BUILD`/`MODULE.bazel` files or the project
+view. Changed projects are picked up by jdtls automatically; new projects after
+restarting the language server (`editor: restart language server`). The sync
+never overwrites a `.project` it didn't write, and removes the projects it
+generated earlier that left the view.
 
-Settings (`lsp.bazel-ls.settings.java`): `enabled` (default `true`),
-`bundles_url` (another p2 repository archive), `bundles_dir` (a local
-`plugins/` directory with the bundles, e.g. a mirror without internet).
+Setting `lsp.bazel-ls.settings.java.enabled: false` stops the extension from
+touching jdtls settings.
 
-The end-to-end CI job checks this setup on `testdata/java-monorepo` with Bazel
-9.3.1 and jdtls: import, no errors in a service using the Lombok platform
-library, and Ctrl+click from the service into the platform source.
+The end-to-end CI job checks this on `testdata/java-monorepo` with Bazel 9.3.1
+and stock jdtls: sync, import, no errors in a service using the Lombok platform
+library, and Ctrl+click from the service into the platform source (also on a
+Lombok-generated getter).
 
 ## Setup (Linux)
 
@@ -127,6 +147,8 @@ zbazel build|test|run [--file PATH] [--target //pkg:name | :name] [--whole-packa
 zbazel pick build|test [-- <extra bazel flags>]
 zbazel targets --file PATH [--tests]
 zbazel init [--dir PATH] [--force | --refresh] [--max-subprojects N]
+zbazel java init [--view FILE.bazelproject] [--force]
+zbazel java sync [-- <extra bazel flags>]
 ```
 
 - Owning target: the nearest BUILD package of the file, then
