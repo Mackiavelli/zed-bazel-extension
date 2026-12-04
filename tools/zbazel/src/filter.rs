@@ -18,7 +18,9 @@ impl FilterStyle {
         match s {
             "regex" => Ok(Self::Regex),
             "plain" => Ok(Self::Plain),
-            other => Err(format!("unknown filter style '{other}' (expected 'regex' or 'plain')")),
+            other => Err(format!(
+                "unknown filter style '{other}' (expected 'regex' or 'plain')"
+            )),
         }
     }
 }
@@ -48,7 +50,9 @@ impl JavaTestSelector {
     pub fn test_filter(&self, style: FilterStyle) -> Option<String> {
         let class = self.binary_class_name()?;
         Some(match (style, self.method.as_deref()) {
-            (FilterStyle::Regex, Some(m)) => format!("^{}#{}\\b", regex_escape(&class), regex_escape(m)),
+            (FilterStyle::Regex, Some(m)) => {
+                format!("^{}#{}\\b", regex_escape(&class), regex_escape(m))
+            }
             (FilterStyle::Regex, None) => format!("^{}#", regex_escape(&class)),
             (FilterStyle::Plain, Some(m)) => format!("{class}#{m}"),
             (FilterStyle::Plain, None) => class,
@@ -71,7 +75,12 @@ pub fn regex_escape(s: &str) -> String {
 mod tests {
     use super::*;
 
-    fn sel(pkg: Option<&str>, outer: Option<&str>, class: &str, method: Option<&str>) -> JavaTestSelector {
+    fn sel(
+        pkg: Option<&str>,
+        outer: Option<&str>,
+        class: &str,
+        method: Option<&str>,
+    ) -> JavaTestSelector {
         JavaTestSelector {
             package: pkg.map(Into::into),
             outer_class: outer.map(Into::into),
@@ -83,24 +92,38 @@ mod tests {
     #[test]
     fn method_regex() {
         let s = sel(Some("com.acme"), None, "FooTest", Some("testBar"));
-        assert_eq!(s.test_filter(FilterStyle::Regex).unwrap(), r"^com\.acme\.FooTest#testBar\b");
+        assert_eq!(
+            s.test_filter(FilterStyle::Regex).unwrap(),
+            r"^com\.acme\.FooTest#testBar\b"
+        );
     }
 
     #[test]
     fn class_regex() {
         let s = sel(Some("com.acme"), None, "FooTest", None);
-        assert_eq!(s.test_filter(FilterStyle::Regex).unwrap(), r"^com\.acme\.FooTest#");
+        assert_eq!(
+            s.test_filter(FilterStyle::Regex).unwrap(),
+            r"^com\.acme\.FooTest#"
+        );
     }
 
     #[test]
     fn nested_class() {
-        let s = sel(Some("com.acme"), Some("FooTest"), "WhenEmpty", Some("returnsNone"));
+        let s = sel(
+            Some("com.acme"),
+            Some("FooTest"),
+            "WhenEmpty",
+            Some("returnsNone"),
+        );
         assert_eq!(s.binary_class_name().unwrap(), "com.acme.FooTest$WhenEmpty");
         assert_eq!(
             s.test_filter(FilterStyle::Regex).unwrap(),
             r"^com\.acme\.FooTest\$WhenEmpty#returnsNone\b"
         );
-        assert_eq!(s.test_filter(FilterStyle::Plain).unwrap(), "com.acme.FooTest$WhenEmpty#returnsNone");
+        assert_eq!(
+            s.test_filter(FilterStyle::Plain).unwrap(),
+            "com.acme.FooTest$WhenEmpty#returnsNone"
+        );
     }
 
     #[test]
@@ -111,14 +134,19 @@ mod tests {
 
     #[test]
     fn no_class_no_filter() {
-        assert_eq!(JavaTestSelector::default().test_filter(FilterStyle::Regex), None);
+        assert_eq!(
+            JavaTestSelector::default().test_filter(FilterStyle::Regex),
+            None
+        );
     }
 
     /// The word boundary keeps `testBar` from matching `testBarBaz` while still
     /// matching parameterized variants like `testBar[0]` or `testBar(int)`.
     #[test]
     fn boundary_semantics() {
-        let f = sel(Some("a"), None, "T", Some("testBar")).test_filter(FilterStyle::Regex).unwrap();
+        let f = sel(Some("a"), None, "T", Some("testBar"))
+            .test_filter(FilterStyle::Regex)
+            .unwrap();
         assert!(f.ends_with(r"testBar\b"));
     }
 }

@@ -8,7 +8,11 @@ const BUILD_FILES: &[&str] = &["BUILD.bazel", "BUILD"];
 /// Returns the nearest ancestor directory (including `start` itself) that
 /// contains a workspace marker file.
 pub fn find_workspace_root(start: &Path) -> Option<PathBuf> {
-    let mut dir = if start.is_dir() { Some(start) } else { start.parent() };
+    let mut dir = if start.is_dir() {
+        Some(start)
+    } else {
+        start.parent()
+    };
     while let Some(d) = dir {
         if WORKSPACE_MARKERS.iter().any(|m| d.join(m).is_file()) {
             return Some(d.to_path_buf());
@@ -27,7 +31,11 @@ pub fn is_build_file(path: &Path) -> bool {
 /// Returns the package directory owning `file`: the nearest ancestor
 /// directory (not above `root`) that contains a BUILD file.
 pub fn find_package_dir(root: &Path, file: &Path) -> Option<PathBuf> {
-    let mut dir = if file.is_dir() { Some(file) } else { file.parent() };
+    let mut dir = if file.is_dir() {
+        Some(file)
+    } else {
+        file.parent()
+    };
     while let Some(d) = dir {
         if !d.starts_with(root) {
             return None;
@@ -69,7 +77,9 @@ pub fn absolute(path: &Path) -> PathBuf {
     if path.is_absolute() {
         path.to_path_buf()
     } else {
-        std::env::current_dir().map(|c| c.join(path)).unwrap_or_else(|_| path.to_path_buf())
+        std::env::current_dir()
+            .map(|c| c.join(path))
+            .unwrap_or_else(|_| path.to_path_buf())
     }
 }
 
@@ -88,6 +98,9 @@ mod tests {
             "//services/orders:src/test/java/com/acme/OrderTest.java"
         );
         assert_eq!(package_label(root, root).unwrap(), "//");
-        assert_eq!(file_label(root, root, Path::new("/repo/BUILD")).unwrap(), "//:BUILD");
+        assert_eq!(
+            file_label(root, root, Path::new("/repo/BUILD")).unwrap(),
+            "//:BUILD"
+        );
     }
 }

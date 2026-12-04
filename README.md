@@ -70,14 +70,18 @@ zbazel init [--dir PATH] [--force]
 - Bazel binary: `$ZBAZEL_BAZEL`, else `bazel`, else `bazelisk` on `PATH`.
 - `--dry-run` prints the command instead of running it.
 
-## Development
+## Development and tests
 
-```sh
-cd tools/zbazel && cargo test        # unit + end-to-end tests (fake bazel)
-```
+There's no way to run an extension inside Zed in CI, so tests cover each
+layer separately. All of it runs in GitHub Actions (`.github/workflows/ci.yml`):
 
-Queries in `languages/bazel/*.scm` can be checked with the tree-sitter CLI
-against the `tree-sitter-starlark` grammar pinned in `extension.toml`.
+| Layer | What is checked | Run locally |
+|---|---|---|
+| `zbazel` | Unit tests plus end-to-end tests against a fake `bazel` that records the exact commands; includes a test that mimics Zed's task-variable substitution | `cd tools/zbazel && cargo test` |
+| Queries & task files | Every `.scm` is a Zed query file and compiles against the grammar commit pinned in `extension.toml`; run buttons, outline and highlights asserted on fixture BUILD/.bzl/MODULE.bazel files; task files use existing tags and `--opt=value` args | `cd tools/query-tests && cargo test` |
+| Zed packaging | Zed's own `zed-extension` CLI (the build the official registry uses) validates the manifest, compiles the grammar to WebAssembly and loads every query with Zed's tree-sitter; the packaged extension is uploaded as a build artifact | see the `zed-extension` job |
+
+Both Rust crates also run `cargo fmt --check` and `clippy -D warnings`.
 
 ## Not yet
 

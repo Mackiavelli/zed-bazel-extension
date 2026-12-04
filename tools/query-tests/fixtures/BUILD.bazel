@@ -1,0 +1,43 @@
+load("@rules_java//java:defs.bzl", "java_binary", "java_library", "java_test")
+
+package(default_visibility = ["//visibility:public"])
+
+java_library(
+    name = "platform",
+    srcs = glob(["src/main/java/**/*.java"]),
+    deps = [
+        ":util",
+        "//libs/json",
+        "@maven//:org_projectlombok_lombok",
+    ],
+)
+
+java_test(
+    name = "PlatformTest",
+    srcs = ["src/test/java/com/acme/PlatformTest.java"],
+    test_class = "com.acme.PlatformTest",
+    deps = [":platform"],
+)
+
+java_binary(name = 'server', main_class = "com.acme.Main", runtime_deps = [":platform"])
+
+acme_junit5_test(
+    name = "integration",
+    size = "large",
+)
+
+test_suite(
+    name = "all_tests",
+)
+
+native.cc_library(
+    name = "native_lib",
+)
+
+NAME = "computed"
+
+java_library(
+    name = NAME,
+)
+
+exports_files(["README.md"])

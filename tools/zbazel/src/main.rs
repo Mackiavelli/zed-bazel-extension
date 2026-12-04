@@ -122,7 +122,9 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
         let mut value = |name: &str| match inline.clone() {
             Some(v) => Ok(v),
             None => match iter.next() {
-                Some(v) if v.starts_with("--") => Err(format!("{name} needs a value, got option '{v}'")),
+                Some(v) if v.starts_with("--") => {
+                    Err(format!("{name} needs a value, got option '{v}'"))
+                }
                 Some(v) => Ok(v),
                 None => Err(format!("{name} needs a value")),
             },
@@ -139,7 +141,9 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
             "--outer-class" => opts.selector.outer_class = non_empty(value("--outer-class")?),
             "--class" => opts.selector.class = non_empty(value("--class")?),
             "--method" => opts.selector.method = non_empty(value("--method")?),
-            "--filter-style" => opts.filter_style = Some(FilterStyle::parse(&value("--filter-style")?)?),
+            "--filter-style" => {
+                opts.filter_style = Some(FilterStyle::parse(&value("--filter-style")?)?)
+            }
             "--dry-run" => opts.dry_run = true,
             "--tests" => opts.tests_only = true,
             "--force" => opts.force = true,
@@ -171,17 +175,29 @@ impl Context {
                 start.display()
             )
         })?;
-        let package_dir = file.as_deref().and_then(|f| workspace::find_package_dir(&root, f));
-        Ok(Self { root, package_dir, file })
+        let package_dir = file
+            .as_deref()
+            .and_then(|f| workspace::find_package_dir(&root, f));
+        Ok(Self {
+            root,
+            package_dir,
+            file,
+        })
     }
 
     fn package_label(&self) -> Result<String, String> {
-        let dir = self.package_dir.as_deref().ok_or_else(|| self.no_package())?;
+        let dir = self
+            .package_dir
+            .as_deref()
+            .ok_or_else(|| self.no_package())?;
         Ok(workspace::package_label(&self.root, dir).expect("package is inside the workspace"))
     }
 
     fn file_label(&self) -> Result<String, String> {
-        let dir = self.package_dir.as_deref().ok_or_else(|| self.no_package())?;
+        let dir = self
+            .package_dir
+            .as_deref()
+            .ok_or_else(|| self.no_package())?;
         let file = self.file.as_deref().ok_or("--file is required")?;
         Ok(workspace::file_label(&self.root, dir, file).expect("file is inside its package"))
     }
@@ -274,7 +290,10 @@ fn binary_targets(ctx: &Context, selector: &JavaTestSelector) -> Result<Vec<Stri
         }
     }
     let file = quote(&ctx.file_label()?);
-    query(ctx, &format!("kind(\".*_binary rule\", rdeps({pkg}:*, {file}))"))
+    query(
+        ctx,
+        &format!("kind(\".*_binary rule\", rdeps({pkg}:*, {file}))"),
+    )
 }
 
 fn resolve_targets(verb: Verb, ctx: &Context, opts: &Options) -> Result<Vec<String>, String> {
@@ -285,7 +304,9 @@ fn resolve_targets(verb: Verb, ctx: &Context, opts: &Options) -> Result<Vec<Stri
         if let Some(name) = target.strip_prefix(':') {
             return Ok(vec![format!("{}:{name}", ctx.package_label()?)]);
         }
-        return Err(format!("--target must be //pkg:name, @repo//pkg:name or :name, got '{target}'"));
+        return Err(format!(
+            "--target must be //pkg:name, @repo//pkg:name or :name, got '{target}'"
+        ));
     }
     if opts.whole_package || ctx.file_is_build_file() {
         return Ok(vec![format!("{}:all", ctx.package_label()?)]);
@@ -336,7 +357,11 @@ fn bazel_args(verb: Verb, targets: &[String], opts: &Options) -> Result<Vec<Stri
 }
 
 fn shell_quote(arg: &str) -> String {
-    if !arg.is_empty() && arg.chars().all(|c| c.is_ascii_alphanumeric() || "-_./:=@+,%".contains(c)) {
+    if !arg.is_empty()
+        && arg
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_./:=@+,%".contains(c))
+    {
         arg.to_string()
     } else {
         format!("'{}'", arg.replace('\'', r"'\''"))
@@ -354,7 +379,10 @@ fn execute(verb: Verb, opts: &Options) -> Result<ExitCode, String> {
         .collect::<Vec<_>>()
         .join(" ");
     if opts.dry_run {
-        println!("cd {} && {display}", shell_quote(&ctx.root.to_string_lossy()));
+        println!(
+            "cd {} && {display}",
+            shell_quote(&ctx.root.to_string_lossy())
+        );
         return Ok(ExitCode::SUCCESS);
     }
     eprintln!("\x1b[1m$ {display}\x1b[0m");
@@ -372,7 +400,9 @@ fn exec(mut command: Command) -> Result<ExitCode, String> {
 
 #[cfg(not(unix))]
 fn exec(mut command: Command) -> Result<ExitCode, String> {
-    let status = command.status().map_err(|e| format!("could not start Bazel: {e}"))?;
+    let status = command
+        .status()
+        .map_err(|e| format!("could not start Bazel: {e}"))?;
     Ok(ExitCode::from(status.code().unwrap_or(1) as u8))
 }
 
@@ -394,7 +424,14 @@ mod tests {
 
     #[test]
     fn empty_values_are_absent() {
-        let o = opts(&["--java-package", "", "--outer-class", " ", "--class", "FooTest"]);
+        let o = opts(&[
+            "--java-package",
+            "",
+            "--outer-class",
+            " ",
+            "--class",
+            "FooTest",
+        ]);
         assert_eq!(o.selector.package, None);
         assert_eq!(o.selector.outer_class, None);
         assert_eq!(o.selector.class.as_deref(), Some("FooTest"));
@@ -402,7 +439,12 @@ mod tests {
 
     #[test]
     fn equals_form_with_empty_values() {
-        let o = opts(&["--java-package=com.acme", "--outer-class=", "--class=FooTest", "--method=m"]);
+        let o = opts(&[
+            "--java-package=com.acme",
+            "--outer-class=",
+            "--class=FooTest",
+            "--method=m",
+        ]);
         assert_eq!(o.selector.package.as_deref(), Some("com.acme"));
         assert_eq!(o.selector.outer_class, None);
         assert_eq!(o.selector.class.as_deref(), Some("FooTest"));
@@ -411,16 +453,31 @@ mod tests {
 
     #[test]
     fn missing_value_is_not_swallowed() {
-        let args: Vec<String> = ["--outer-class", "--class", "T"].iter().map(|s| s.to_string()).collect();
+        let args: Vec<String> = ["--outer-class", "--class", "T"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
         let err = parse_options(&args).unwrap_err();
         assert!(err.contains("--outer-class needs a value"), "{err}");
     }
 
     #[test]
     fn extra_flags_go_before_targets() {
-        let o = opts(&["--class", "T", "--method", "m", "--filter-style", "plain", "--", "--config=ci"]);
+        let o = opts(&[
+            "--class",
+            "T",
+            "--method",
+            "m",
+            "--filter-style",
+            "plain",
+            "--",
+            "--config=ci",
+        ]);
         let args = bazel_args(Verb::Test, &["//a:b".into()], &o).unwrap();
-        assert_eq!(args, ["test", "--test_filter=T#m", "--config=ci", "--", "//a:b"]);
+        assert_eq!(
+            args,
+            ["test", "--test_filter=T#m", "--config=ci", "--", "//a:b"]
+        );
     }
 
     #[test]
@@ -433,6 +490,9 @@ mod tests {
     #[test]
     fn quoting() {
         assert_eq!(shell_quote("//a:b"), "//a:b");
-        assert_eq!(shell_quote(r"--test_filter=^a\.B#c\b"), r"'--test_filter=^a\.B#c\b'");
+        assert_eq!(
+            shell_quote(r"--test_filter=^a\.B#c\b"),
+            r"'--test_filter=^a\.B#c\b'"
+        );
     }
 }

@@ -1,3 +1,4 @@
 /tools/zbazel/target/
 /grammars/
 *.wasm
+/tools/query-tests/target/

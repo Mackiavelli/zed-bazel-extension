@@ -74,7 +74,12 @@ impl Fixture {
         fs::read_to_string(self.bin.join("args.log"))
             .unwrap_or_default()
             .lines()
-            .map(|l| l.split('\u{1f}').filter(|a| !a.is_empty()).map(String::from).collect())
+            .map(|l| {
+                l.split('\u{1f}')
+                    .filter(|a| !a.is_empty())
+                    .map(String::from)
+                    .collect()
+            })
             .collect()
     }
 
@@ -111,8 +116,17 @@ fn test_method_in_maven_style_project() {
     );
 
     let out = fx.zbazel(&[
-        "test", "--file", s(&file), "--java-package", "com.acme", "--outer-class", "",
-        "--class", "OrderTest", "--method", "createsOrder",
+        "test",
+        "--file",
+        s(&file),
+        "--java-package",
+        "com.acme",
+        "--outer-class",
+        "",
+        "--class",
+        "OrderTest",
+        "--method",
+        "createsOrder",
     ]);
     assert_ok(&out);
 
@@ -121,10 +135,19 @@ fn test_method_in_maven_style_project() {
     assert_eq!(calls[0][0], "query");
     assert_eq!(
         calls[1],
-        ["test", r"--test_filter=^com\.acme\.OrderTest#createsOrder\b", "--", "//services/orders:OrderTest"]
+        [
+            "test",
+            r"--test_filter=^com\.acme\.OrderTest#createsOrder\b",
+            "--",
+            "//services/orders:OrderTest"
+        ]
     );
     // Bazel always runs from the workspace root (same server and output base as the CLI).
-    assert!(fx.cwds().iter().all(|c| c.ends_with("repo")), "{:?}", fx.cwds());
+    assert!(
+        fx.cwds().iter().all(|c| c.ends_with("repo")),
+        "{:?}",
+        fx.cwds()
+    );
 }
 
 #[test]
@@ -132,14 +155,34 @@ fn nested_test_class_uses_binary_name() {
     let fx = Fixture::new();
     fx.file("lib/BUILD", "");
     let file = fx.file("lib/src/test/java/a/FooTest.java", "");
-    fx.respond("tests(same_pkg_direct_rdeps(\"//lib:src/test/java/a/FooTest.java\"))", &["//lib:tests"]);
+    fx.respond(
+        "tests(same_pkg_direct_rdeps(\"//lib:src/test/java/a/FooTest.java\"))",
+        &["//lib:tests"],
+    );
 
     let out = fx.zbazel(&[
-        "test", "--file", s(&file), "--java-package", "a", "--outer-class", "FooTest",
-        "--class", "WhenEmpty", "--filter-style", "plain",
+        "test",
+        "--file",
+        s(&file),
+        "--java-package",
+        "a",
+        "--outer-class",
+        "FooTest",
+        "--class",
+        "WhenEmpty",
+        "--filter-style",
+        "plain",
     ]);
     assert_ok(&out);
-    assert_eq!(fx.calls()[1], ["test", "--test_filter=a.FooTest$WhenEmpty", "--", "//lib:tests"]);
+    assert_eq!(
+        fx.calls()[1],
+        [
+            "test",
+            "--test_filter=a.FooTest$WhenEmpty",
+            "--",
+            "//lib:tests"
+        ]
+    );
 }
 
 #[test]
@@ -147,13 +190,19 @@ fn falls_back_to_package_rdeps_for_test_helpers() {
     let fx = Fixture::new();
     fx.file("lib/BUILD.bazel", "");
     let file = fx.file("lib/src/test/java/a/Helper.java", "");
-    fx.respond("tests(rdeps(//lib:*, \"//lib:src/test/java/a/Helper.java\"))", &["//lib:AllTests", "//lib:OtherTest"]);
+    fx.respond(
+        "tests(rdeps(//lib:*, \"//lib:src/test/java/a/Helper.java\"))",
+        &["//lib:AllTests", "//lib:OtherTest"],
+    );
 
     let out = fx.zbazel(&["test", "--file", s(&file)]);
     assert_ok(&out);
     let calls = fx.calls();
     assert_eq!(calls.len(), 3);
-    assert_eq!(calls[2], ["test", "--", "//lib:AllTests", "//lib:OtherTest"]);
+    assert_eq!(
+        calls[2],
+        ["test", "--", "//lib:AllTests", "//lib:OtherTest"]
+    );
 }
 
 #[test]
@@ -179,9 +228,20 @@ fn whole_package_and_extra_flags() {
     let fx = Fixture::new();
     fx.file("svc/BUILD", "");
     let file = fx.file("svc/src/main/java/a/App.java", "");
-    let out = fx.zbazel(&["build", "--file", s(&file), "--whole-package", "--", "--config=dev", "-k"]);
+    let out = fx.zbazel(&[
+        "build",
+        "--file",
+        s(&file),
+        "--whole-package",
+        "--",
+        "--config=dev",
+        "-k",
+    ]);
     assert_ok(&out);
-    assert_eq!(fx.calls(), [["build", "--config=dev", "-k", "--", "//svc:all"]]);
+    assert_eq!(
+        fx.calls(),
+        [["build", "--config=dev", "-k", "--", "//svc:all"]]
+    );
 }
 
 #[test]
@@ -193,7 +253,15 @@ fn run_main_class_prefers_matching_binary() {
         r#"kind(".*_binary rule", attr(main_class, "^com\.acme\.App$", //svc:*))"#,
         &["//svc:server"],
     );
-    let out = fx.zbazel(&["run", "--file", s(&file), "--java-package", "com.acme", "--class", "App"]);
+    let out = fx.zbazel(&[
+        "run",
+        "--file",
+        s(&file),
+        "--java-package",
+        "com.acme",
+        "--class",
+        "App",
+    ]);
     assert_ok(&out);
     assert_eq!(fx.calls()[1], ["run", "--", "//svc:server"]);
 }
@@ -203,7 +271,10 @@ fn run_refuses_ambiguous_binaries() {
     let fx = Fixture::new();
     fx.file("svc/BUILD", "");
     let file = fx.file("svc/src/main/java/App.java", "");
-    fx.respond(r#"kind(".*_binary rule", rdeps(//svc:*, "//svc:src/main/java/App.java"))"#, &["//svc:a", "//svc:b"]);
+    fx.respond(
+        r#"kind(".*_binary rule", rdeps(//svc:*, "//svc:src/main/java/App.java"))"#,
+        &["//svc:a", "//svc:b"],
+    );
     let out = fx.zbazel(&["run", "--file", s(&file)]);
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("several binaries"));
@@ -216,7 +287,9 @@ fn no_owning_target_is_a_clear_error() {
     let file = fx.file("svc/Orphan.java", "");
     let out = fx.zbazel(&["test", "--file", s(&file)]);
     assert!(!out.status.success());
-    assert!(String::from_utf8_lossy(&out.stderr).contains("no test target found for //svc:Orphan.java"));
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("no test target found for //svc:Orphan.java")
+    );
 }
 
 #[test]
@@ -235,10 +308,24 @@ fn outside_workspace_is_a_clear_error() {
 fn dry_run_prints_command() {
     let fx = Fixture::new();
     let build = fx.file("a/BUILD", "");
-    let out = fx.zbazel(&["test", "--file", s(&build), "--target", ":t", "--class", "T", "--method", "m", "--dry-run"]);
+    let out = fx.zbazel(&[
+        "test",
+        "--file",
+        s(&build),
+        "--target",
+        ":t",
+        "--class",
+        "T",
+        "--method",
+        "m",
+        "--dry-run",
+    ]);
     assert_ok(&out);
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.contains(r"'--test_filter=^T#m\b' -- //a:t"), "{stdout}");
+    assert!(
+        stdout.contains(r"'--test_filter=^T#m\b' -- //a:t"),
+        "{stdout}"
+    );
     assert!(fx.calls().is_empty());
 }
 
@@ -271,12 +358,21 @@ fn zed_style_arguments_for_test_method() {
     );
     let file_arg = format!("--file={}", s(&file));
     let out = fx.zbazel(&[
-        "test", &file_arg, "--java-package=com.acme", "--outer-class=",
-        "--class=OrderTest", "--method=createsOrder",
+        "test",
+        &file_arg,
+        "--java-package=com.acme",
+        "--outer-class=",
+        "--class=OrderTest",
+        "--method=createsOrder",
     ]);
     assert_ok(&out);
     assert_eq!(
         fx.calls()[1],
-        ["test", r"--test_filter=^com\.acme\.OrderTest#createsOrder\b", "--", "//svc:OrderTest"]
+        [
+            "test",
+            r"--test_filter=^com\.acme\.OrderTest#createsOrder\b",
+            "--",
+            "//svc:OrderTest"
+        ]
     );
 }

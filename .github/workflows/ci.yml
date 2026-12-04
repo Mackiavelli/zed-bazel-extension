@@ -1,0 +1,98 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # Same zed-extension CLI build the official extension registry uses to
+  # validate and package extensions (zed-industries/extensions, ci.yml).
+  ZED_EXTENSION_CLI_SHA: 9ee3c503a4bbbc6b4a0f8a789acca4871d773223
+
+jobs:
+  zbazel:
+    name: zbazel (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+    defaults:
+      run:
+        working-directory: tools/zbazel
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: tools/zbazel
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --locked
+
+  queries:
+    name: Tree-sitter queries and task files
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: tools/query-tests
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: tools/query-tests
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --locked
+
+  zed-extension:
+    name: Validate and package with zed-extension
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-wasip2
+      - name: Cache zed-extension CLI and build scratch
+        uses: actions/cache@v4
+        with:
+          path: |
+            zed-extension
+            scratch
+          key: zed-extension-${{ env.ZED_EXTENSION_CLI_SHA }}-${{ hashFiles('extension.toml') }}
+          restore-keys: zed-extension-${{ env.ZED_EXTENSION_CLI_SHA }}-
+      - name: Download zed-extension CLI
+        run: |
+          if [ ! -x zed-extension ]; then
+            curl --fail --silent --show-error --location -o zed-extension \
+              "https://zed-extension-cli.nyc3.digitaloceanspaces.com/${ZED_EXTENSION_CLI_SHA}/x86_64-unknown-linux-gnu/zed-extension"
+            chmod +x zed-extension
+          fi
+      # Validates the manifest, compiles the grammar to WebAssembly and loads
+      # every query with Zed's own tree-sitter, as the registry does on publish.
+      - name: Build extension
+        run: |
+          mkdir -p scratch out
+          RUST_LOG=info ./zed-extension --scratch-dir "$PWD/scratch" --source-dir "$PWD" --output-dir "$PWD/out"
+          ls -la out
+          test -f out/archive.tar.gz
+      - name: Show packaged manifest
+        run: cat out/manifest.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bazel-extension
+          path: out/

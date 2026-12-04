@@ -85,7 +85,14 @@ fn json_string(s: &str) -> String {
 }
 
 fn json_list(items: &[&str]) -> String {
-    format!("[{}]", items.iter().map(|s| json_string(s)).collect::<Vec<_>>().join(", "))
+    format!(
+        "[{}]",
+        items
+            .iter()
+            .map(|s| json_string(s))
+            .collect::<Vec<_>>()
+            .join(", ")
+    )
 }
 
 pub fn render() -> String {
@@ -106,7 +113,11 @@ pub fn render() -> String {
         out.push_str("    \"reveal\": \"always\",\n");
         out.push_str("    \"use_new_terminal\": false,\n");
         out.push_str("    \"allow_concurrent_runs\": false\n");
-        out.push_str(if i + 1 == TASKS.len() { "  }\n" } else { "  },\n" });
+        out.push_str(if i + 1 == TASKS.len() {
+            "  }\n"
+        } else {
+            "  },\n"
+        });
     }
     out.push_str("]\n");
     out
@@ -150,7 +161,14 @@ mod tests {
     #[test]
     fn render_mentions_all_java_tags() {
         let out = render();
-        for tag in ["java-test-method", "java-test-method-nested", "java-test-class", "java-test-class-nested", "java-test-all", "java-main"] {
+        for tag in [
+            "java-test-method",
+            "java-test-method-nested",
+            "java-test-class",
+            "java-test-class-nested",
+            "java-test-all",
+            "java-main",
+        ] {
             assert!(out.contains(&format!("\"{tag}\"")), "missing {tag}");
         }
         assert!(out.contains("\"--outer-class=${ZED_CUSTOM_java_outer_class_name:}\""));
@@ -168,7 +186,10 @@ mod tests {
                 let end = start + s[start..].find('}').unwrap();
                 let inner = &s[start + 2..end];
                 let (name, default) = inner.split_once(':').unwrap_or((inner, ""));
-                let value = vars.iter().find(|(k, _)| *k == name).map_or(default, |(_, v)| v);
+                let value = vars
+                    .iter()
+                    .find(|(k, _)| *k == name)
+                    .map_or(default, |(_, v)| v);
                 s = format!("{}{}{}", &s[..start], value, &s[end + 1..]);
             }
             let mut sorted: Vec<_> = vars.to_vec();
@@ -200,7 +221,10 @@ mod tests {
         assert_eq!(opts.selector.outer_class, None);
         assert_eq!(opts.selector.class.as_deref(), Some("FooTest"));
         assert_eq!(opts.selector.method.as_deref(), Some("works"));
-        assert_eq!(opts.file.as_deref(), Some(std::path::Path::new("/repo/a/FooTest.java")));
+        assert_eq!(
+            opts.file.as_deref(),
+            Some(std::path::Path::new("/repo/a/FooTest.java"))
+        );
 
         // Nested class with package.
         let args = zed_substitute(
@@ -214,7 +238,10 @@ mod tests {
             ],
         );
         let opts = crate::parse_options(&args[1..]).unwrap();
-        assert_eq!(opts.selector.binary_class_name().as_deref(), Some("com.acme.FooTest$WhenEmpty"));
+        assert_eq!(
+            opts.selector.binary_class_name().as_deref(),
+            Some("com.acme.FooTest$WhenEmpty")
+        );
     }
 
     #[test]

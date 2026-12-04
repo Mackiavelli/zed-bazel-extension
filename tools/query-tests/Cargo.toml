@@ -1,0 +1,18 @@
+[package]
+name = "bazel-extension-query-tests"
+version = "0.0.0"
+edition = "2021"
+description = "Tests for the Zed extension's tree-sitter queries and task files"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+tree-sitter = "0.25"
+streaming-iterator = "0.1"
+# Must be the same commit as [grammars.starlark] in extension.toml
+# (checked by tests/manifest.rs).
+tree-sitter-starlark = { git = "https://github.com/tree-sitter-grammars/tree-sitter-starlark", rev = "5654e4512e83f3a3f7dfab3de80715c1e2eea4a4" }
+serde_json = "1"
