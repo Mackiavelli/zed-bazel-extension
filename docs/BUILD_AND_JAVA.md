@@ -271,8 +271,20 @@ them on the next green run.
    a second time), `updateBuildConfiguration: automatic`. Lombok is the Java
    extension's javaagent.
 
-Known limits, to revisit if they matter in the real monorepo: sync is manual
-(task or CLI); new projects need a language-server restart; generated sources
+5. **Auto sync** (`zbazel lsp`, started by Zed for Java and Bazel files):
+   on startup, on watched-file events and saves of
+   `BUILD`/`BUILD.bazel`/`MODULE.bazel`/`*.bzl`/`*.bazelproject`, and on
+   project-view changes (polled every 2 s, since `.eclipse/` is git-ignored).
+   Debounced (1.5 s) and coalesced in one worker thread. Each sync runs in two
+   Bazel commands: analysis with output group `zbazel_java_info` only (writes
+   the JSON files, compiles nothing, so broken code in the view can't fail
+   it), then `zbazel_java_jars` for just the libraries outside the view that
+   the projects use. Progress via `$/progress`, failures via
+   `window/showMessage` (the same warning isn't repeated), Bazel output in
+   `.eclipse/zbazel/sync.log`.
+
+Known limits, to revisit if they matter in the real monorepo: new projects
+may need a language-server restart (see the CI experiment); generated sources
 (annotation processors other than Lombok) are not attached yet; the
 runtime classpath (debugging) isn't modelled; jdtls's project scan has a
 depth limit, so very deep packages may need checking.

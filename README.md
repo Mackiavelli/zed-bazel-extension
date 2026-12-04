@@ -74,7 +74,7 @@ Setup:
    ```sh
    zbazel java init                       # uses .ijwb/.bazelproject or the only team view
    zbazel java init --view tools/ide/orders.bazelproject   # or choose one
-   zbazel java sync                       # build + write the Eclipse projects
+   zbazel java sync                       # optional: the language server syncs automatically
    ```
    `java init` writes `.eclipse/.bazelproject` with `import <your view>`. In
    Zed the same is available as tasks ("bazel: use project view for Java: …",
@@ -96,14 +96,40 @@ Setup:
    build --nojava_header_compilation      # needed for Lombok with Bazel
    ```
 
-Re-run the sync after changing `BUILD`/`MODULE.bazel` files or the project
-view. Changed projects are picked up by jdtls automatically; new projects after
-restarting the language server (`editor: restart language server`). The sync
-never overwrites a `.project` it didn't write, and removes the projects it
-generated earlier that left the view.
+**Auto sync.** The extension starts `zbazel lsp` whenever a Java or BUILD
+file is open, and it keeps the projects in sync:
 
-Setting `lsp.bazel-ls.settings.java.enabled: false` stops the extension from
-touching jdtls settings.
+- on startup (if `.eclipse/.bazelproject` is missing it is created as by
+  `zbazel java init`; if no view can be chosen automatically you get a
+  notification asking you to pick one);
+- when a `BUILD`, `BUILD.bazel`, `MODULE.bazel`, `.bzl` or `.bazelproject`
+  file changes (saved in Zed or changed on disk, e.g. by `git pull`);
+- when the project view or a file it imports changes, e.g. after the task
+  "bazel: use project view for Java: …".
+
+Changes are debounced (1.5 s), and changes during a sync give one more sync
+afterwards. Progress ("Bazel sync") is shown in the status bar; Bazel's output
+goes to `.eclipse/zbazel/sync.log`, and failures show a notification. The
+sync only *analyzes* the code in your view (it never compiles it, so a
+half-edited Java file can't make it fail) and builds the jars of libraries
+outside the view. Bazel runs one command at a time, so a build or test you
+start while a sync runs waits for it.
+
+Changed projects are picked up by jdtls automatically. For new projects you
+get a notification; if they don't appear, restart the Java language server
+(`editor: restart language server`). The sync never overwrites a `.project`
+it didn't write, and removes the projects it generated earlier that left the
+view. `zbazel java sync` and the task "bazel: sync Java projects (for jdtls)"
+still work for a manual sync.
+
+Settings (`lsp.bazel-ls.settings.java` in Zed settings):
+
+```json
+{ "lsp": { "bazel-ls": { "settings": { "java": { "auto_sync": false } } } } }
+```
+
+`auto_sync` (default `true`) turns automatic syncs off; `enabled: false`
+turns off everything Java-related (auto sync and the jdtls settings).
 
 The end-to-end CI job checks this on `testdata/java-monorepo` with Bazel 9.3.1
 and stock jdtls: sync, import, no errors in a service using the Lombok platform
