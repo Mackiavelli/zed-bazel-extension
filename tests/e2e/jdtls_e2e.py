@@ -39,6 +39,23 @@ def bundle_names():
     return re.findall(r'"([^"]+)"', block)
 
 
+def extra_bundles(target_dir):
+    """Downloads the extra bundles listed in src/jdtls.rs (EXTRA_BUNDLES)."""
+    import urllib.request
+
+    source = (REPO / "src/jdtls.rs").read_text()
+    block = source.split("pub const EXTRA_BUNDLES")[1].split("];")[0]
+    files = re.findall(r'file:\s*"([^"]+)"', block)
+    urls = re.findall(r'url:\s*"([^"]+)"', block)
+    assert files and len(files) == len(urls), (files, urls)
+    paths = []
+    for file, url in zip(files, urls):
+        path = Path(target_dir, file)
+        urllib.request.urlretrieve(url, path)
+        paths.append(str(path))
+    return paths
+
+
 def select_bundles(plugins_dir):
     def version_key(name, prefix):
         parts = re.split(r"[._-]", name[len(prefix):].removesuffix(".jar"))
@@ -188,12 +205,13 @@ def main():
 
     workspace = Path(args.workspace).resolve()
     options = json.loads((REPO / "tests/jdtls-options.json").read_text())
-    options["bundles"] = select_bundles(args.bundles)
+    tmp = Path(tempfile.mkdtemp(prefix="jdtls-e2e-"))
+    # Same order as the extension: extra dependencies first.
+    options["bundles"] = extra_bundles(tmp) + select_bundles(args.bundles)
     options["workspaceFolders"] = [uri(workspace)]
     options["extendedClientCapabilities"] = {"classFileContentsSupport": True}
     print("bundles:\n  " + "\n  ".join(options["bundles"]), flush=True)
 
-    tmp = Path(tempfile.mkdtemp(prefix="jdtls-e2e-"))
     config = tmp / "config"
     shutil.copytree(Path(args.jdtls) / "config_linux", config)
     cmd = [

@@ -27,6 +27,22 @@ pub const BUNDLE_NAMES: &[&str] = &[
     "com.salesforce.bazel.eclipse.jdtls",
 ];
 
+/// A bundle the Bazel JDT Language Server needs that is neither in its p2
+/// repository nor in current jdtls releases.
+pub struct ExtraBundle {
+    /// File name in p2 style (`<symbolic-name>_<version>.jar`).
+    pub file: &'static str,
+    pub url: &'static str,
+}
+
+/// jdtls 1.6x no longer ships the OSGi Event Admin API, which
+/// `org.eclipse.equinox.event` and the Bazel bundles import
+/// (`org.osgi.service.event` 1.4.x). Without it no Bazel bundle resolves.
+pub const EXTRA_BUNDLES: &[ExtraBundle] = &[ExtraBundle {
+    file: "org.osgi.service.event_1.4.1.jar",
+    url: "https://repo1.maven.org/maven2/org/osgi/org.osgi.service.event/1.4.1/org.osgi.service.event-1.4.1.jar",
+}];
+
 /// Picks one jar per required bundle from a p2 `plugins/` listing
 /// (`<symbolic-name>_<version>.jar`); the newest version wins.
 pub fn select_bundles(file_names: &[String]) -> Result<Vec<String>, String> {

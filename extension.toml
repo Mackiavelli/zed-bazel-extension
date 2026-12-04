@@ -27,3 +27,9 @@ args = ["**"]
 kind = "download_file"
 host = "opensource.salesforce.com"
 path = ["**"]
+
+# OSGi Event Admin API bundle that current jdtls releases no longer include.
+[[capabilities]]
+kind = "download_file"
+host = "repo1.maven.org"
+path = ["maven2", "org", "osgi", "**"]

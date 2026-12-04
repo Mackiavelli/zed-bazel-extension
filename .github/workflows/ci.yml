@@ -81,9 +81,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Latest jdtls (what Zed's Java extension downloads by default) and
-        # the version the Bazel JDT Language Server bundles are built against.
-        jdtls: ["1.63.0", "1.45.0"]
+        # What Zed's Java extension downloads by default (needs Java 25).
+        # jdtls 1.45 (the bundles' build target) doesn't start on Java 25.
+        jdtls: ["1.63.0"]
     env:
       JDTLS_VERSION: ${{ matrix.jdtls }}
       LOMBOK_VERSION: "1.18.48"

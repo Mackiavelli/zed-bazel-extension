@@ -84,11 +84,46 @@ impl BazelExtension {
             }
         };
         let jars = jdtls::select_bundles(&list_jars(&plugins)?)?;
-        let paths: Vec<String> = jars
-            .iter()
-            .map(|j| plugins.join(j).to_string_lossy().into_owned())
-            .collect();
+        // Dependencies first, then the Bazel bundles.
+        let mut paths = self.extra_bundles(settings)?;
+        paths.extend(
+            jars.iter()
+                .map(|j| plugins.join(j).to_string_lossy().into_owned()),
+        );
         self.bundles = Some(paths.clone());
+        Ok(paths)
+    }
+
+    /// Bundles missing from both the p2 repository and jdtls (see
+    /// `jdtls::EXTRA_BUNDLES`), downloaded next to the p2 repository. With
+    /// `bundles_dir` they must be in that directory.
+    fn extra_bundles(&self, settings: &JavaSettings) -> Result<Vec<String>, String> {
+        let dir = match &settings.bundles_dir {
+            Some(dir) => PathBuf::from(dir),
+            None => std::env::current_dir()
+                .map_err(|e| e.to_string())?
+                .join(BUNDLES_DIR)
+                .join("extra"),
+        };
+        let mut paths = Vec::new();
+        for bundle in jdtls::EXTRA_BUNDLES {
+            let path = dir.join(bundle.file);
+            if !path.is_file() {
+                if settings.bundles_dir.is_some() {
+                    return Err(format!("{} not found in bundles_dir", bundle.file));
+                }
+                let relative = Path::new(BUNDLES_DIR).join("extra").join(bundle.file);
+                std::fs::create_dir_all(Path::new(BUNDLES_DIR).join("extra"))
+                    .map_err(|e| e.to_string())?;
+                zed::download_file(
+                    bundle.url,
+                    &relative.to_string_lossy(),
+                    zed::DownloadedFileType::Uncompressed,
+                )
+                .map_err(|e| format!("downloading {}: {e}", bundle.url))?;
+            }
+            paths.push(path.to_string_lossy().into_owned());
+        }
         Ok(paths)
     }
 
