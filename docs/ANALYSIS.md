@@ -1,8 +1,17 @@
 # Zed ↔ Bazel: capability analysis and integration design
 
-Status: analysis, before implementation. Checked against Zed `main` at
-`e0c88ef` (2026-12-04), extension API `zed_extension_api` **0.8.0**, and the
-current `zed-extensions/java` extension (v6.8.31).
+Status: analysis, before implementation. Checked against Zed source at
+`main` `e0c88ef` (2026-12-04; app version 1.33.0-dev). Current releases:
+stable **1.31.0**, preview 1.32.0. Also checked: the current
+`zed-extensions/java` extension (v6.8.31).
+
+Versions: the Zed app version (1.x) and the extension API version
+(`zed_extension_api` 0.x) are separate. **Stable and Preview Zed builds load
+extensions up to API 0.7.0**; API 0.8.0 is accepted only by Dev/Nightly builds
+and is not on crates.io. **This extension targets `zed_extension_api` 0.7.0.**
+Everything this design uses (cross-server config injection, debug locators,
+context servers, `process:exec`) is already in the 0.6/0.7 API. 0.8.0 only adds
+settings JSON schemas, bzip2 downloads and IPv6 in the debugger API.
 
 Goal: an IntelliJ-class Bazel experience in Zed for a large, multi-language
 monorepo where Java is the main language.
@@ -14,7 +23,7 @@ monorepo where Java is the main language.
 An extension is a directory with `extension.toml`. It can also have a Rust
 crate, compiled to WebAssembly (WASI preview 2), that runs inside Zed in a
 sandbox. Here is what the manifest and the WIT interface
-(`crates/extension_api/wit/since_v0.8.0/extension.wit`) allow:
+(`crates/extension_api/wit/since_v0.6.0/extension.wit`, the interface for API 0.6–0.7) allow:
 
 | Contribution | How | Relevance to Bazel |
 |---|---|---|
@@ -238,8 +247,9 @@ on the owning target. The same applies to Go/Rust/Python/C++ tags.
    "terminal task + attach scenario" for tests. Spike needed.
 4. **No test tree.** Accept diagnostics plus terminal output, or contribute a
    test explorer upstream to Zed (large effort).
-5. **Extension API v0.8.0 is not yet published** on crates.io (the source
-   marks it `publish = false`). Target **0.7.x** for now and move up later.
+5. **API version.** Target `zed_extension_api` **0.7.0**: Stable and Preview
+   Zed (1.30, 1.31, 1.32) refuse extensions built against 0.8.0, which is
+   Dev/Nightly only and unpublished. Move up when 0.8.0 reaches stable.
 6. **Remote development (SSH)**: language servers run on the remote host. The
    design works as long as `bazel-ls` is downloadable for that platform.
 
