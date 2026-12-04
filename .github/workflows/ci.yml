@@ -161,7 +161,15 @@ jobs:
             --jdtls "$RUNNER_TEMP/jdtls" \
             --bundles "$RUNNER_TEMP/bjls/plugins" \
             --lombok "$RUNNER_TEMP/lombok.jar" \
-            --workspace "$SAMPLE"
+            --workspace "$SAMPLE" \
+            --log-dir "$RUNNER_TEMP/jdtls-logs"
+      - name: Upload jdtls logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: jdtls-logs-${{ matrix.jdtls }}
+          path: ${{ runner.temp }}/jdtls-logs
+          if-no-files-found: ignore
 
   zed-extension:
     name: Validate and package with zed-extension

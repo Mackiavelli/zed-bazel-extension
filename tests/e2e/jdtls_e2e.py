@@ -201,6 +201,7 @@ def main():
     ap.add_argument("--bundles", required=True, help="p2 repository plugins/ directory")
     ap.add_argument("--lombok", required=True, help="lombok.jar used as javaagent")
     ap.add_argument("--workspace", required=True, help="Bazel workspace (sample monorepo)")
+    ap.add_argument("--log-dir", help="where to keep jdtls messages and its workspace log")
     args = ap.parse_args()
 
     workspace = Path(args.workspace).resolve()
@@ -304,7 +305,25 @@ def main():
     client.request("shutdown", None, timeout=60)
     client.notify("exit", None)
 
+    if args.log_dir:
+        log_dir = Path(args.log_dir)
+        log_dir.mkdir(parents=True, exist_ok=True)
+        (log_dir / "jdtls-messages.log").write_text("\n".join(client.log))
+        internal = tmp / "data" / ".metadata" / ".log"
+        if internal.exists():
+            shutil.copy(internal, log_dir / "jdtls-workspace.log")
+
     if failures:
+        # Bazel's own output (BJLS runs Bazel for the aspects) is what explains
+        # classpath problems.
+        bazel_lines = [
+            line
+            for m in client.log
+            for line in m.splitlines()
+            if re.search(r"ERROR:|error:|FAILED|Exception|aspect", line)
+        ]
+        if bazel_lines:
+            print("\nBazel / importer errors:\n  " + "\n  ".join(bazel_lines[:80]), flush=True)
         print("\nFAILED:\n  " + "\n  ".join(failures), flush=True)
         print("\nLast jdtls log lines:\n  " + "\n  ".join(m[:300] for m in client.log[-40:]))
         sys.exit(1)
