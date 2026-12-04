@@ -454,10 +454,10 @@ Run against a slice of your real monorepo: one microservice + platform.
 2. Other annotation processors besides Lombok (Dagger, MapStruct,
    AutoValue, Immutables…)? These are refreshed by Bazel, not live.
 3. Do teams already have **`.bazelproject` files** from IntelliJ?
-4. How do you run **JUnit 5** on Bazel 3: a custom macro/runner (which one), or
+5. How do you run **JUnit 5** on Bazel 3: a custom macro/runner (which one), or
    `ConsoleLauncher` as `main_class`? Please share one JUnit 5 test target's
    BUILD definition.
-5. Exact Bazel version (3.x), Java language level, and is `rules_jvm_external`
+6. Exact Bazel version (3.x), Java language level, and is `rules_jvm_external`
    used (with `fetch_sources`)?
-6. Would upgrading Bazel be on the table later? Many things get simpler from
+7. Would upgrading Bazel be on the table later? Many things get simpler from
    Bazel 6, but the design doesn't depend on it.
