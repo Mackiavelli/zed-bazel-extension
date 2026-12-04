@@ -3,7 +3,7 @@ name = "bazel-extension-query-tests"
 version = "0.0.0"
 edition = "2021"
 description = "Tests for the Zed extension's tree-sitter queries and task files"
-license = "Apache-2.0"
+license = "GPL-3.0-only"
 publish = false
 
 [lib]

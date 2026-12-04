@@ -35,9 +35,7 @@ commit or pull request that delivered them.
 
 | # | Feature | Imp. | Cx. | Tags |
 |---|---|---|---|---|
-| 1.1 | Prebuilt `zbazel` binaries per release (Linux x86_64/arm64, macOS arm64/x86_64), with checksums | P0 | M | `ci` `zbazel` |
-| 1.2 | Extension downloads the matching `zbazel` on first use; a setting or `PATH` overrides it | P0 | M | `ext` |
-| 1.3 | Publish to Zed's extension registry: LICENSE, versioning, changelog, pull request to `zed-industries/extensions` | P0 | S | `ci` `docs` |
+| 1.3 | Publish to Zed's extension registry: changelog, pull request to `zed-industries/extensions` (LICENSE and versioning are done) | P1 | S | `ci` `docs` |
 | 1.4 | Version handshake between extension and `zbazel`, with a clear message on mismatch | P1 | S | `ext` `zbazel` |
 | 1.5 | macOS support verified: Zed data paths, Bazel and bazelisk on the `PATH` Zed sees from the Dock, a macOS CI job | P1 | M | `zbazel` `ci` |
 | 1.6 | `zbazel doctor`: checks Bazel version, Java extension and proxy, project view, `.bazelrc` flags, Lombok; prints fixes | P1 | S–M | `zbazel` |
@@ -131,10 +129,16 @@ commit or pull request that delivered them.
 
 ## Suggested order
 
-1. The P0s: 2.1, then 1.1–1.3, 2.2 and 10.1.
+1. The P0s: 2.1, 2.2 and 10.1; then registry publication (1.3).
 2. Then 5.1, 5.5, 6.1, 3.1–3.3 and 4.1.
 3. Then debugging (6.3) and BUILD-file navigation (7.1).
 
 ## Done
 
 (Move items here when they land, with the commit or pull request.)
+
+| # | Feature | Delivered |
+|---|---|---|
+| 1.1 | Prebuilt `zbazel` binaries per release (Linux x86_64/arm64 static, macOS arm64/x86_64), with SHA-256 checksums | v0.1.0, `.github/workflows/release.yml` |
+| 1.2 | Extension downloads the matching `zbazel` on first use (setting or `PATH` as fallback/override) and links it into `~/.local/bin` for tasks | v0.1.0 |
+| 1.3 (part) | GPL-3.0-only LICENSE (accepted by the registry), versions checked against the release tag | v0.1.0 |

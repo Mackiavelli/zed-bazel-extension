@@ -3,7 +3,7 @@ name = "zbazel"
 version = "0.1.0"
 edition = "2021"
 description = "Bazel helper for Zed: tasks (owning target, test filters, scopes), Java project view setup and a minimal language server."
-license = "Apache-2.0"
+license = "GPL-3.0-only"
 publish = false
 
 [dependencies]

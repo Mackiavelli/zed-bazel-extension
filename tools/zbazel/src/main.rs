@@ -6,6 +6,7 @@
 //! Bazel is invoked exactly as from a shell in the workspace root, so it uses
 //! the same server, output base and caches as the command line.
 
+mod cli_link;
 mod filter;
 mod init;
 mod java;
@@ -154,6 +155,10 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
         ),
         "-h" | "--help" | "help" => {
             print!("{USAGE}");
+            Ok(ExitCode::SUCCESS)
+        }
+        "-V" | "--version" | "version" => {
+            println!("zbazel {}", env!("CARGO_PKG_VERSION"));
             Ok(ExitCode::SUCCESS)
         }
         other => Err(format!("unknown command '{other}'\n\n{USAGE}")),

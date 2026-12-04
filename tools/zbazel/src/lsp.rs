@@ -29,7 +29,7 @@ use std::time::{Duration, Instant, SystemTime};
 use serde_json::{json, Value};
 
 use crate::java_sync::{self, BazelOutput, SyncReport, ViewState};
-use crate::{java, jdtls_link, scope, workspace};
+use crate::{cli_link, java, jdtls_link, scope, workspace};
 
 /// Runs a sync; a trait so tests don't need Bazel.
 pub trait Syncer: Send + Sync {
@@ -213,6 +213,9 @@ struct Session {
     /// Where the Java extension's proxy writes its port (from the Zed extension).
     jdtls_proxy_dir: Option<PathBuf>,
     auto_sync: bool,
+    /// Link zbazel into ~/.local/bin for Zed's tasks (the Zed extension sets
+    /// `link_cli: true` unless the user turned it off).
+    link_cli: bool,
     progress: bool,
     watchers: bool,
 }
@@ -276,6 +279,10 @@ fn session_from(params: &Value) -> Session {
             .pointer("/initializationOptions/java/jdtls_proxy_dir")
             .and_then(Value::as_str)
             .map(PathBuf::from),
+        link_cli: params
+            .pointer("/initializationOptions/link_cli")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
         progress: capability("/capabilities/window/workDoneProgress"),
         watchers: capability("/capabilities/workspace/didChangeWatchedFiles/dynamicRegistration"),
     }
@@ -463,6 +470,42 @@ fn poller(root: PathBuf, tx: Sender<Event>, stop: Arc<AtomicBool>, interval: Dur
     }
 }
 
+/// Makes `zbazel` reachable for Zed's tasks (see `cli_link`).
+fn link_cli(client: &Client) {
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    match cli_link::ensure(std::env::var_os("PATH").as_deref(), home.as_deref(), &exe) {
+        cli_link::Linked::Created(link) => client.show(
+            MSG_INFO,
+            &format!(
+                "zbazel is now on PATH as {} (a link to the extension's copy), so the Bazel \
+                 tasks and ▶ buttons can run it.",
+                link.display()
+            ),
+        ),
+        cli_link::Linked::Updated(link) => {
+            client.log(MSG_INFO, &format!("zbazel: updated {}", link.display()))
+        }
+        cli_link::Linked::NotOnPath { suggested } => client.show(
+            MSG_WARNING,
+            &format!(
+                "The Bazel tasks and ▶ buttons run `zbazel` from PATH, but it isn't on PATH. \
+                 Add {} to PATH (zbazel then links itself there), or link {} into a directory \
+                 on PATH.",
+                suggested.display(),
+                exe.display()
+            ),
+        ),
+        cli_link::Linked::Failed(e) => client.log(
+            MSG_WARNING,
+            &format!("zbazel: could not link zbazel onto PATH: {e}"),
+        ),
+        cli_link::Linked::AlreadyOnPath(_) | cli_link::Linked::UpToDate(_) => {}
+    }
+}
+
 /// After `initialized`: watchers, project view, first sync, poller.
 fn start_auto_sync(
     client: &Client,
@@ -561,6 +604,9 @@ pub fn run(
                 }));
             }
             ("initialized", _) => {
+                if session.link_cli {
+                    link_cli(&client);
+                }
                 if session.auto_sync {
                     if let Some(rx) = rx.take() {
                         let (client, session, syncer) =

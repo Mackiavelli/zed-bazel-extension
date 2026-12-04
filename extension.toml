@@ -16,3 +16,10 @@ rev = "5654e4512e83f3a3f7dfab3de80715c1e2eea4a4"
 [language_servers.bazel-ls]
 name = "Bazel (zbazel)"
 languages = ["Bazel", "Java"]
+
+# zbazel release binaries (see .github/workflows/release.yml), downloaded on
+# first use when no zbazel is configured.
+[[capabilities]]
+kind = "download_file"
+host = "github.com"
+path = ["mackiavelli", "zed-bazel-extension", "releases", "download", "**"]

@@ -71,7 +71,8 @@ Setup:
 
 1. Install Zed's **Java** extension. It needs a recent JDK to run jdtls (see
    its docs; `lsp.jdtls.settings.java_home`). Lombok support is built in.
-2. Install `zbazel` (below), pick the slice of the monorepo to import, and sync:
+2. Pick the slice of the monorepo to import (`zbazel` comes with the
+   extension, see [Installation](#installation-linux-macos-binaries-are-built-but-untested)):
    ```sh
    zbazel java init                       # uses .ijwb/.bazelproject or the only team view
    zbazel java init --view tools/ide/orders.bazelproject   # or choose one
@@ -145,16 +146,37 @@ and stock jdtls: sync, import, no errors in a service using the Lombok platform
 library, and Ctrl+click from the service into the platform source (also on a
 Lombok-generated getter).
 
-## Setup (Linux)
+## Installation (Linux; macOS binaries are built but untested)
 
-1. **Install `zbazel`** (Rust toolchain required):
+The extension isn't in Zed's extension registry yet; install it as a dev
+extension from a release tag.
+
+**Requirements**
+
+- Zed 1.31 or newer (stable).
+- Rust installed with [rustup](https://rustup.rs): Zed compiles dev
+  extensions to WebAssembly with it. (Only Zed needs it; `zbazel` itself is
+  downloaded prebuilt.)
+- `bazel` or `bazelisk` on the `PATH` of your login shell.
+- For Java: Zed's **Java** extension (Extensions page → search "Java"), which
+  needs a recent JDK to run jdtls (see its docs; `lsp.jdtls.settings.java_home`).
+
+**Steps**
+
+1. Get the release:
    ```sh
-   cargo install --path tools/zbazel
+   git clone --branch v0.1.0 https://github.com/mackiavelli/zed-bazel-extension.git
    ```
-   Make sure `~/.cargo/bin` is on the `PATH` Zed sees.
-2. **Install the extension** in Zed: command palette → `zed: install dev
-   extension` → select this repository.
-3. **Bind the Java ▶ buttons to Bazel** in each monorepo (or worktree):
+2. In Zed: command palette → `zed: install dev extension` → select the
+   cloned folder. Zed builds the extension (the first build takes a minute).
+3. Open your monorepo root in Zed and open a Java or BUILD file. The extension
+   downloads `zbazel` for your platform from the
+   [v0.1.0 release](https://github.com/mackiavelli/zed-bazel-extension/releases/tag/v0.1.0)
+   (progress shows in the status bar) and starts it. If `~/.local/bin` is on
+   your `PATH` and no other `zbazel` is, it links `zbazel` there, so the
+   Bazel tasks and ▶ buttons can run it; otherwise a notification says what
+   to add to `PATH`.
+4. Bind the Java ▶ buttons to Bazel, once per monorepo checkout (or worktree):
    ```sh
    cd /path/to/monorepo && zbazel init
    ```
@@ -162,15 +184,54 @@ Lombok-generated getter).
    extension's Maven/Gradle tasks. If the file already exists, the tasks are
    printed instead; merge them by hand or use `zbazel init --force` (keeps a
    `.bak`).
-4. Recommended `.bazelrc` entry, so builds started from Zed and from your
+5. Java: choose the project view if it isn't picked automatically
+   (`zbazel java init --view <file.bazelproject>`, or the task "bazel: use
+   project view for Java: …"). The sync then runs by itself; see
+   [Java support](#java-support-iteration-2).
+6. Recommended `.bazelrc` entry, so builds started from Zed and from your
    terminal produce identical action keys (cache hits across worktrees too):
    ```
    build --incompatible_strict_action_env
    ```
-5. Recommended Zed settings for a monorepo (`.zed/settings.json`):
+7. Recommended Zed settings for a monorepo (`.zed/settings.json`):
    ```json
    { "file_scan_exclusions": ["**/.git", "**/bazel-*"] }
    ```
+
+**Updating:** check out the new tag (`git fetch --tags && git checkout
+vX.Y.Z`), then in Zed's Extensions page use "Rebuild" on the Bazel dev
+extension. The extension downloads the matching `zbazel` and updates the
+`~/.local/bin` link.
+
+**Settings** (Zed `settings.json`):
+
+```json
+{
+  "lsp": {
+    "bazel-ls": {
+      // Use your own zbazel instead of the downloaded one.
+      "binary": { "path": "/path/to/zbazel" },
+      "settings": {
+        "link_cli": true,               // link zbazel into ~/.local/bin for tasks
+        "java": {
+          "enabled": true,              // jdtls settings + auto sync
+          "auto_sync": true
+        }
+      }
+    }
+  }
+}
+```
+
+**Building `zbazel` yourself** (instead of the download): `cargo install
+--path tools/zbazel`, then set `lsp.bazel-ls.binary.path` to it or put it on
+`PATH` (the language server then doesn't link the downloaded one).
+
+**Releasing** (maintainers): set the same version in `extension.toml`,
+`Cargo.toml` and `tools/zbazel/Cargo.toml`, merge to `main`, then push a tag
+`vX.Y.Z`. The Release workflow checks the versions, builds `zbazel` for
+Linux (x86_64, arm64; static) and macOS (arm64, x86_64), and publishes them
+with SHA-256 checksums.
 
 ## `zbazel`
 
@@ -221,14 +282,14 @@ Everything still missing for a production extension (with importance,
 complexity and where the work happens) is in
 [docs/ROADMAP.md](docs/ROADMAP.md). The most visible gaps today:
 
-- `zbazel` is installed by hand (`cargo install`); no prebuilt binaries yet.
+- Not in Zed's extension registry yet: installed as a dev extension.
 - Bazel build errors and failed tests appear only in the terminal (paths are
   clickable), not as editor diagnostics.
 - BUILD files have highlighting, outline and ▶ buttons, but no label
   navigation, completion or built-in formatting.
 - No Java debugging; Ctrl+click into libraries outside the project view opens
   the source jar, not the workspace file.
-- Linux only so far; macOS untested.
+- Tested on Linux only; macOS binaries are built but untested.
 
 Formatting BUILD files with buildifier today (Zed settings):
 
@@ -243,3 +304,14 @@ Formatting BUILD files with buildifier today (Zed settings):
   }
 }
 ```
+
+## License
+
+Copyright (C) 2026 mackiavelli.
+
+This program is free software: you can redistribute it and/or modify it under
+the terms of the GNU General Public License as published by the Free Software
+Foundation, version 3 of the License (GPL-3.0-only). It is distributed in the
+hope that it will be useful, but WITHOUT ANY WARRANTY; without even the
+implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See
+[LICENSE](LICENSE) for the full text.
