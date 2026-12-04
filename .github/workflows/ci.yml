@@ -116,11 +116,15 @@ jobs:
           zbazel test \
             --file="$PWD/services/orders/src/test/java/com/acme/orders/OrderServiceTest.java" \
             --java-package=com.acme.orders --outer-class= --class=OrderServiceTest --method=sumsLines
-          xml=bazel-testlogs/services/orders/OrderServiceTest/test.xml
-          grep -o 'testcase [^>]*name="[^"]*"' "$xml"
           # Exactly the selected method ran (the class has two tests).
-          test "$(grep -c '<testcase' "$xml")" = 1
-          grep -q 'name="sumsLines"' "$xml"
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          path = "bazel-testlogs/services/orders/OrderServiceTest/test.xml"
+          print(open(path).read())
+          cases = [c.get("name") for c in ET.parse(path).iter("testcase")]
+          print("test cases run:", cases)
+          assert cases == ["sumsLines"], cases
+          PY
       - name: zbazel runs the binary of a main class
         working-directory: ${{ env.SAMPLE }}
         run: |
