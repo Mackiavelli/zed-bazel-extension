@@ -165,6 +165,25 @@ jobs:
             echo "generated files are visible to git"; exit 1
           fi
 
+      - name: ▶ uses the sync's file → target map (no bazel query)
+        working-directory: ${{ env.SAMPLE }}
+        run: |
+          zbazel test --file="$PWD/services/orders/src/test/java/com/acme/orders/OrderServiceTest.java" \
+            --java-package=com.acme.orders --outer-class= --class=OrderServiceTest --method=sumsLines \
+            2>&1 | tee "$RUNNER_TEMP/cached-test.log"
+          grep -q 'target from the last sync: //services/orders:OrderServiceTest' "$RUNNER_TEMP/cached-test.log"
+          zbazel run --file="$PWD/services/orders/src/main/java/com/acme/orders/OrdersServer.java" \
+            --java-package=com.acme.orders --class=OrdersServer 2>&1 | tee "$RUNNER_TEMP/cached-run.log"
+          grep -q 'target from the last sync: //services/orders:server' "$RUNNER_TEMP/cached-run.log"
+          grep -q 'total: Money(cents=350, currency=EUR)' "$RUNNER_TEMP/cached-run.log"
+          # A BUILD file changed since the sync: back to bazel query.
+          touch services/orders/BUILD.bazel
+          zbazel build --file="$PWD/services/orders/src/main/java/com/acme/orders/OrderService.java" \
+            2>&1 | tee "$RUNNER_TEMP/fallback.log"
+          if grep -q 'target from the last sync' "$RUNNER_TEMP/fallback.log"; then
+            echo "used a stale cache entry"; exit 1
+          fi
+
       - name: Auto sync by the zbazel language server (startup and BUILD changes)
         run: python3 tests/e2e/zbazel_lsp_e2e.py --workspace "$SAMPLE"
 

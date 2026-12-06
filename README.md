@@ -249,9 +249,13 @@ zbazel java init [--view FILE.bazelproject] [--force]
 zbazel java sync [-- <extra bazel flags>]
 ```
 
-- Owning target: the nearest BUILD package of the file, then
-  `tests(same_pkg_direct_rdeps(file))` (falls back to tests in the package that
-  depend on it transitively, e.g. for test helpers).
+- Owning target: from the last sync's file → target map
+  (`.eclipse/zbazel/targets.json`), so a ▶ starts Bazel right away; the
+  output says "target from the last sync". For files the sync doesn't cover,
+  or when the package's BUILD file changed since, a `bazel query`: the nearest
+  BUILD package of the file, then `tests(same_pkg_direct_rdeps(file))` (falls
+  back to tests in the package that depend on it transitively, e.g. for test
+  helpers). `run` matches binaries by `main_class`.
 - Test filter (default `regex`): `^com\.acme\.FooTest#testBar\b` for a method,
   `^com\.acme\.FooTest#` for a class. Bazel's JUnit 4 runner and common JUnit 5
   runners search this in `Class#method`. If your runner wants plain names, set

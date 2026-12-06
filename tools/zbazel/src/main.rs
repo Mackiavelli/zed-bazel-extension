@@ -16,6 +16,7 @@ mod lsp;
 mod pick;
 mod scope;
 mod state;
+mod target_cache;
 mod workspace;
 
 use std::path::PathBuf;
@@ -374,6 +375,32 @@ fn binary_targets(ctx: &Context, selector: &JavaTestSelector) -> Result<Vec<Stri
     )
 }
 
+/// The ▶ target from the sync's file → target map, without `bazel query`.
+fn cached_targets(verb: Verb, ctx: &Context, opts: &Options) -> Option<Vec<String>> {
+    let file = ctx.file.as_deref()?;
+    let package_dir = ctx.package_dir.as_deref()?;
+    let rel = |p: &std::path::Path| {
+        p.strip_prefix(&ctx.root)
+            .ok()
+            .map(|r| r.to_string_lossy().into_owned())
+    };
+    let want = match verb {
+        Verb::Build => target_cache::Want::Build,
+        Verb::Test => target_cache::Want::Test,
+        Verb::Run => target_cache::Want::Run,
+    };
+    let main_class = opts.selector.binary_class_name();
+    let found = target_cache::lookup(
+        &ctx.root,
+        &rel(package_dir)?,
+        &rel(file)?,
+        want,
+        main_class.as_deref(),
+    )?;
+    // Same rule as the query path: `run` needs exactly one binary.
+    (verb != Verb::Run || found.len() == 1).then_some(found)
+}
+
 fn resolve_targets(verb: Verb, ctx: &Context, opts: &Options) -> Result<Vec<String>, String> {
     let scope = match (&opts.scope, opts.last) {
         (Some(s), _) => Some(s.clone()),
@@ -413,6 +440,10 @@ fn resolve_targets(verb: Verb, ctx: &Context, opts: &Options) -> Result<Vec<Stri
     }
     if opts.whole_package || ctx.file_is_build_file() {
         return Ok(vec![format!("{}:all", ctx.package_label()?)]);
+    }
+    if let Some(targets) = cached_targets(verb, ctx, opts) {
+        eprintln!("zbazel: target from the last sync: {}", targets.join(" "));
+        return Ok(targets);
     }
     let targets = match verb {
         Verb::Test => owning_targets(ctx, true)?,

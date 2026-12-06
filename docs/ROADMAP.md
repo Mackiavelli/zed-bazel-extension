@@ -76,7 +76,6 @@ commit or pull request that delivered them.
 | 5.2 | Incremental sync: only re-analyze packages affected by the changed BUILD file, for very large views | P2 | L | `zbazel` `aspect` |
 | 5.3 | Sync when a new source folder appears without a BUILD change (e.g. a first test under `src/test/java` matched by a glob) | P2 | S | `zbazel` |
 | 5.4 | Remote cache with "download minimal outputs" (if adopted): make sure the sync still downloads the jars jdtls needs | P2 | S | `zbazel` |
-| 5.5 | Fast ▶: a cached file → target map (filled by the sync), instead of a `bazel query` per click that also waits for the Bazel lock | P1 | M | `zbazel` |
 
 ## 6. Build and test feedback
 
@@ -140,5 +139,6 @@ commit or pull request that delivered them.
 |---|---|---|
 | 1.1 | Prebuilt `zbazel` binaries per release (Linux x86_64/arm64 static, macOS arm64/x86_64), with SHA-256 checksums | v0.1.0, `.github/workflows/release.yml` |
 | 1.2 | Extension downloads the matching `zbazel` on first use (setting or `PATH` as fallback/override) and links it into `~/.local/bin` for tasks | v0.1.0 |
-| 1.7 | No manual commands: `.zed/tasks.json` generated and refreshed by the language server (tasks call zbazel by absolute path), project view chosen and Java synced automatically | after v0.1.0 |
+| 5.5 | Fast ▶: the sync writes a file → target map (`.eclipse/zbazel/targets.json`, with each package's BUILD mtime); build/test/run use it instead of `bazel query`, falling back when a BUILD file changed or the file isn't covered | after v0.1.0 |
+| 1.7 | No manual commands: `.zed/tasks.json` generated and refreshed by the language server (tasks call zbazel by absolute path), project view chosen (automatic view growing with opened files when no single team view exists) and Java synced automatically | after v0.1.0 |
 | 1.3 (part) | GPL-3.0-only LICENSE (accepted by the registry), versions checked against the release tag | v0.1.0 |

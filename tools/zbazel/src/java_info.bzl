@@ -60,15 +60,18 @@ def _impl(target, ctx):
                 transitive_infos.append(dep[ZbazelJavaInfo].infos)
                 transitive_jars.append(dep[ZbazelJavaInfo].jars)
 
-    if JavaInfo not in target:
+    # Binaries are recorded even without JavaInfo, so ▶ "run" can find them
+    # by main class (zbazel's target cache).
+    is_binary = getattr(ctx.rule.attr, "main_class", None) != None
+    if JavaInfo not in target and not is_binary:
         infos = depset(transitive = transitive_infos)
         jars = depset(transitive = transitive_jars)
         return [ZbazelJavaInfo(label = None, infos = infos, jars = jars)]
 
-    java = target[JavaInfo]
+    java = target[JavaInfo] if JavaInfo in target else None
     outputs = []
     jars = []
-    for out in _as_list(getattr(java, "java_outputs", [])):
+    for out in (_as_list(getattr(java, "java_outputs", [])) if java else []):
         source_jars = _as_list(getattr(out, "source_jars", None))
         outputs.append({
             "class_jar": _path(out.class_jar),
@@ -96,6 +99,7 @@ def _impl(target, ctx):
         "runtime_deps": _labels(ctx, "runtime_deps"),
         "outputs": outputs,
         "source_version": _source_version(ctx),
+        "main_class": getattr(ctx.rule.attr, "main_class", None) or None,
     }
     info_file = ctx.actions.declare_file(target.label.name + ".zbazel-java.json")
     ctx.actions.write(info_file, json.encode(info))

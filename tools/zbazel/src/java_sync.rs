@@ -17,7 +17,7 @@ use std::process::{Command, ExitCode, Stdio};
 
 use serde_json::Value;
 
-use crate::{java, jdtls_link, scope, workspace};
+use crate::{java, jdtls_link, scope, target_cache, workspace};
 
 pub const ASPECT_DIR: &str = ".eclipse/zbazel";
 const ASPECT_SOURCE: &str = include_str!("java_info.bzl");
@@ -38,6 +38,8 @@ pub struct JavaTarget {
     pub exports: Vec<String>,
     pub outputs: Vec<JarOutput>,
     pub source_version: Option<String>,
+    pub runtime_deps: Vec<String>,
+    pub main_class: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -90,6 +92,8 @@ pub fn parse_target(json: &str) -> Result<JavaTarget, String> {
         exports: strings(&v, "exports"),
         outputs,
         source_version: opt_string(&v, "source_version"),
+        runtime_deps: strings(&v, "runtime_deps"),
+        main_class: opt_string(&v, "main_class"),
     })
 }
 
@@ -861,6 +865,10 @@ pub fn sync(
         } else {
             "the Bazel build failed before any Java target could be analyzed".to_string()
         });
+    }
+    // File → target map for fast ▶ (see target_cache).
+    if let Err(e) = target_cache::write(root, &targets, !analysis_ok) {
+        eprintln!("zbazel: could not write the target cache: {e}");
     }
 
     let paths = bazel_info(root)?;
