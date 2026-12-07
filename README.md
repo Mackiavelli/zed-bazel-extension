@@ -150,7 +150,7 @@ and stock jdtls: sync, import, no errors in a service using the Lombok platform
 library, and Ctrl+click from the service into the platform source (also on a
 Lombok-generated getter).
 
-## Installation (Linux; macOS binaries are built but untested)
+## Installation (Linux, and Windows with WSL; macOS binaries are built but untested)
 
 The extension isn't in Zed's extension registry yet; install it as a dev
 extension from a release tag.
@@ -188,6 +188,13 @@ extension from a release tag.
      `.ijwb/.bazelproject`, else the repository's only team view, else an
      **automatic view** that grows with the Java files you open (see
      [Java support](#java-support-iteration-2)).
+   **Zed on Windows with a WSL project:** Zed builds dev extensions on the
+   Windows side. Clone this repository onto a Windows drive (e.g.
+   `C:\src\zed-bazel-extension`) with Git for Windows, and install Rust
+   (rustup) on Windows too; a `\\wsl.localhost\...` folder fails at
+   "compiling grammar 'starlark'" because Git for Windows won't fetch the
+   grammar there. Your monorepo stays in WSL (on its Linux file system, not
+   `/mnt/c`): Bazel, `zbazel` (the Linux build) and jdtls all run there.
 4. Optional: if `~/.local/bin` is on your `PATH`, `zbazel` links itself
    there so you can also use it in a terminal (`zbazel pick build`, …).
 5. Recommended (one-time repository configuration, not required):
