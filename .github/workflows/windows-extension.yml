@@ -107,6 +107,20 @@ jobs:
             Write-Host ("{0,-22} {1}" -f $t, $(if ($ok) { "accepts \\?\ paths" } else { "REJECTS \\?\ paths" }))
           }
 
+  zed-source:
+    name: How Zed's dev install passes the extension path
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - run: |
+          tag=$(gh api repos/zed-industries/zed/releases/latest --jq .tag_name)
+          git clone -q --depth 1 --branch "$tag" https://github.com/zed-industries/zed zed
+          cd zed
+          grep -rn "fn install_dev_extension" -A40 crates/extension_host/src/ | head -80
+          grep -rn "canonicalize\|compile_extension(" crates/extension_host/src/extension_host.rs crates/extensions_ui/src/*.rs | head -30
+          grep -rn "fn compile_extension" -A25 crates/extension/src/extension_builder.rs | head -40
+
   zed-builder:
     name: Zed's extension builder (latest Zed release) on Windows
     runs-on: windows-latest
