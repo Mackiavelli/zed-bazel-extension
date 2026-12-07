@@ -1,0 +1,84 @@
+# Installs the extension on Windows the way Zed for Windows does for
+# "Install Dev Extension": Windows Git fetches the Starlark grammar, wasi-sdk's
+# clang compiles it, and Zed's own extension builder (from the latest Zed
+# release) builds the whole extension.
+name: Windows extension build
+
+on:
+  push:
+    branches: [main, "ccr-*"]
+    paths:
+      - extension.toml
+      - Cargo.toml
+      - src/**
+      - languages/**
+      - .github/workflows/windows-extension.yml
+  workflow_dispatch:
+
+jobs:
+  grammar:
+    name: Starlark grammar with Git for Windows and wasi-sdk
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v6
+      - name: Fetch the grammar as Zed does
+        run: |
+          repo=$(grep -A2 '^\[grammars.starlark\]' extension.toml | sed -n 's/^repository = "\(.*\)"/\1/p')
+          rev=$(grep -A2 '^\[grammars.starlark\]' extension.toml | sed -n 's/^rev = "\(.*\)"/\1/p')
+          echo "repo=$repo rev=$rev"
+          mkdir -p grammars/starlark && cd grammars/starlark
+          git init -q
+          git remote add origin "$repo"
+          git fetch --depth 1 origin "$rev"
+          git checkout -q "$rev"
+          ls -la src
+      - name: Compile it with wasi-sdk's clang
+        run: |
+          curl -fsSL --retry 5 -o wasi-sdk.tar.gz \
+            https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-25/wasi-sdk-25.0-x86_64-windows.tar.gz
+          mkdir wasi-sdk && tar xzf wasi-sdk.tar.gz -C wasi-sdk --strip-components=1
+          cd grammars/starlark
+          ../../wasi-sdk/bin/clang.exe -fPIC -shared -Os -Wl,--export=tree_sitter_starlark \
+            -o ../starlark.wasm -I src src/parser.c src/scanner.c
+          ls -la ../starlark.wasm
+
+  zed-builder:
+    name: Zed's extension builder (latest Zed release) on Windows
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: ext
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-wasip2
+      - name: Latest Zed release
+        id: zed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(gh api repos/zed-industries/zed/releases/latest --jq .tag_name)
+          echo "Zed $tag"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - name: Fetch Zed
+        run: git clone -q --depth 1 --branch "${{ steps.zed.outputs.tag }}" https://github.com/zed-industries/zed zed
+      - uses: actions/cache@v4
+        with:
+          path: zed/target
+          key: zed-extension-cli-windows-${{ steps.zed.outputs.tag }}
+      - name: Build Zed's extension builder
+        working-directory: zed
+        run: cargo build --release -p extension_cli
+      - name: Build the extension with it
+        run: |
+          mkdir -p scratch out
+          RUST_LOG=info zed/target/release/zed-extension.exe \
+            --scratch-dir "$PWD/scratch" --source-dir "$PWD/ext" --output-dir "$PWD/out"
+          ls -la out
