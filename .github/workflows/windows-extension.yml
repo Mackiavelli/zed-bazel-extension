@@ -45,6 +45,35 @@ jobs:
             -o ../starlark.wasm -I src src/parser.c src/scanner.c
           ls -la ../starlark.wasm
 
+  git-long-paths:
+    name: Git with the \\?\ paths Zed passes
+    runs-on: windows-latest
+    steps:
+      - name: git --git-dir \\?\... init / remote add / fetch
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          git --version
+          $dir = Join-Path $env:RUNNER_TEMP "diag"
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          $gd = "\\?\$dir\.git"
+          Write-Host "git-dir: $gd"
+          git --git-dir $gd init; Write-Host "init exit $LASTEXITCODE"
+          Get-ChildItem -Force $dir | Format-Table Name
+          git --git-dir $gd remote add origin https://github.com/tree-sitter-grammars/tree-sitter-starlark; Write-Host "remote add exit $LASTEXITCODE"
+          git --git-dir $gd remote -v; Write-Host "remote -v exit $LASTEXITCODE"
+          git --git-dir $gd fetch --depth 1 origin 5654e4512e83f3a3f7dfab3de80715c1e2eea4a4; Write-Host "fetch exit $LASTEXITCODE"
+      - name: The same on an existing clone
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP "clone"
+          git clone -q https://github.com/tree-sitter-grammars/tree-sitter-starlark $dir
+          $gd = "\\?\$dir\.git"
+          git --git-dir $gd remote -v; Write-Host "remote -v exit $LASTEXITCODE"
+          git --git-dir $gd fetch --depth 1 origin 5654e4512e83f3a3f7dfab3de80715c1e2eea4a4; Write-Host "fetch exit $LASTEXITCODE"
+          git --git-dir $gd --work-tree $dir checkout FETCH_HEAD; Write-Host "checkout exit $LASTEXITCODE"
+
   zed-builder:
     name: Zed's extension builder (latest Zed release) on Windows
     runs-on: windows-latest
@@ -69,16 +98,39 @@ jobs:
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
       - name: Fetch Zed
         run: git clone -q --depth 1 --branch "${{ steps.zed.outputs.tag }}" https://github.com/zed-industries/zed zed
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
+        id: cache
         with:
           path: zed/target
           key: zed-extension-cli-windows-${{ steps.zed.outputs.tag }}
       - name: Build Zed's extension builder
         working-directory: zed
         run: cargo build --release -p extension_cli
+      - uses: actions/cache/save@v4
+        if: steps.cache.outputs.cache-hit != 'true'
+        with:
+          path: zed/target
+          key: zed-extension-cli-windows-${{ steps.zed.outputs.tag }}
       - name: Build the extension with it
+        id: plain
+        continue-on-error: true
         run: |
           mkdir -p scratch out
           RUST_LOG=info zed/target/release/zed-extension.exe \
             --scratch-dir "$PWD/scratch" --source-dir "$PWD/ext" --output-dir "$PWD/out"
           ls -la out
+      - name: Again, with the grammar cloned beforehand
+        id: precloned
+        continue-on-error: true
+        run: |
+          rm -rf ext/grammars scratch out
+          git clone -q https://github.com/tree-sitter-grammars/tree-sitter-starlark ext/grammars/starlark
+          mkdir -p scratch out
+          RUST_LOG=info zed/target/release/zed-extension.exe \
+            --scratch-dir "$PWD/scratch" --source-dir "$PWD/ext" --output-dir "$PWD/out"
+          ls -la out
+      - name: Builder source (checkout_repo)
+        run: grep -n -A45 "fn checkout_repo" zed/crates/extension/src/extension_builder.rs || true
+      - name: Results
+        run: |
+          echo "plain: ${{ steps.plain.outcome }}, pre-cloned: ${{ steps.precloned.outcome }}"
