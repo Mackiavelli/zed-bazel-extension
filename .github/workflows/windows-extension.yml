@@ -74,6 +74,39 @@ jobs:
           git --git-dir $gd fetch --depth 1 origin 5654e4512e83f3a3f7dfab3de80715c1e2eea4a4; Write-Host "fetch exit $LASTEXITCODE"
           git --git-dir $gd --work-tree $dir checkout FETCH_HEAD; Write-Host "checkout exit $LASTEXITCODE"
 
+  git-versions:
+    name: Which Git for Windows versions accept \\?\ paths
+    runs-on: windows-latest
+    steps:
+      - name: Try MinGit releases
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tags = gh api "repos/git-for-windows/git/releases?per_page=100" --jq '.[] | select(.prerelease == false) | .tag_name'
+          $picked = @()
+          $seen = @{}
+          foreach ($t in $tags) {
+            $minor = ($t -replace '^v(\d+\.\d+).*', '$1')
+            if (-not $seen.ContainsKey($minor)) { $seen[$minor] = $true; $picked += $t }
+          }
+          foreach ($t in $picked) {
+            $v = ($t -replace '^v', '') -replace '\.windows\.1$', '' -replace '\.windows\.(\d+)$', '.$1'
+            $zip = Join-Path $env:RUNNER_TEMP "mingit-$t.zip"
+            $dir = Join-Path $env:RUNNER_TEMP "mingit-$t"
+            $url = gh api "repos/git-for-windows/git/releases/tags/$t" --jq '.assets[] | select(.name | test("^MinGit-.*-64-bit.zip$")) | select(.name | test("busybox") | not) | .browser_download_url' | Select-Object -First 1
+            if (-not $url) { Write-Host "$t : no MinGit"; continue }
+            Invoke-WebRequest -Uri $url -OutFile $zip
+            Expand-Archive $zip $dir
+            $git = Join-Path $dir "cmd\git.exe"
+            $repo = Join-Path $env:RUNNER_TEMP "repo-$t"
+            New-Item -ItemType Directory -Force $repo | Out-Null
+            & $git init -q $repo
+            & $git --git-dir "\\?\$repo\.git" remote add origin https://example.com/x 2>$null
+            $ok = $LASTEXITCODE -eq 0
+            Write-Host ("{0,-22} {1}" -f $t, $(if ($ok) { "accepts \\?\ paths" } else { "REJECTS \\?\ paths" }))
+          }
+
   zed-builder:
     name: Zed's extension builder (latest Zed release) on Windows
     runs-on: windows-latest
