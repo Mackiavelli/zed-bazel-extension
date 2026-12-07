@@ -16,6 +16,7 @@ mod lsp;
 mod pick;
 mod scope;
 mod state;
+mod sync_yield;
 mod target_cache;
 mod workspace;
 
@@ -504,6 +505,10 @@ fn shell_quote(arg: &str) -> String {
 
 fn execute(verb: Verb, opts: &Options) -> Result<ExitCode, String> {
     let ctx = Context::new(opts)?;
+    // Don't wait for a background Java sync: interrupt it (it resumes after).
+    if !opts.dry_run && sync_yield::yield_sync(&ctx.root, std::time::Duration::from_secs(10)) {
+        eprintln!("zbazel: paused the Java sync for this command; it resumes afterwards.");
+    }
     let targets = resolve_targets(verb, &ctx, opts)?;
     let args = bazel_args(verb, &targets, opts)?;
     let bazel = bazel_binary();

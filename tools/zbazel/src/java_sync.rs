@@ -17,7 +17,7 @@ use std::process::{Command, ExitCode, Stdio};
 
 use serde_json::Value;
 
-use crate::{java, jdtls_link, scope, target_cache, workspace};
+use crate::{java, jdtls_link, scope, sync_yield, target_cache, workspace};
 
 pub const ASPECT_DIR: &str = ".eclipse/zbazel";
 const ASPECT_SOURCE: &str = include_str!("java_info.bzl");
@@ -712,8 +712,14 @@ pub fn view_state(root: &Path) -> ViewState {
 }
 
 fn bazel_command(root: &Path, args: &[String], output: &BazelOutput) -> Result<bool, String> {
+    // The language server's sync (log output) gives way to user commands.
+    let background = matches!(output, BazelOutput::Log(_));
+    let mut args = args.to_vec();
+    if background && !args.is_empty() {
+        args.insert(1, sync_yield::tool_tag_flag());
+    }
     let mut cmd = Command::new(crate::bazel_binary());
-    cmd.current_dir(root).args(args).stdin(Stdio::null());
+    cmd.current_dir(root).args(&args).stdin(Stdio::null());
     let line = format!("$ {} {}\n", crate::bazel_binary(), args.join(" "));
     match output {
         BazelOutput::Stderr => {
@@ -737,6 +743,9 @@ fn bazel_command(root: &Path, args: &[String], output: &BazelOutput) -> Result<b
             let err = log.try_clone().map_err(|e| e.to_string())?;
             cmd.stdout(Stdio::from(log)).stderr(Stdio::from(err));
         }
+    }
+    if background {
+        return sync_yield::run(root, &mut cmd).map(|out| out.status.success());
     }
     let status = cmd
         .status()
@@ -771,10 +780,11 @@ pub fn java_dep_packages(root: &Path, packages: &[String]) -> Result<Vec<String>
         .append(true)
         .open(&log_path)
         .map_err(|e| format!("{}: {e}", log_path.display()))?;
-    let out = Command::new(crate::bazel_binary())
-        .current_dir(root)
+    let mut cmd = Command::new(crate::bazel_binary());
+    cmd.current_dir(root)
         .args([
             "query",
+            &sync_yield::tool_tag_flag(),
             "--keep_going",
             "--noimplicit_deps",
             "--notool_deps",
@@ -782,9 +792,9 @@ pub fn java_dep_packages(root: &Path, packages: &[String]) -> Result<Vec<String>
             &expr,
         ])
         .stdin(Stdio::null())
-        .stderr(Stdio::from(log))
-        .output()
-        .map_err(|e| format!("could not start Bazel: {e}"))?;
+        .stdout(Stdio::piped())
+        .stderr(Stdio::from(log));
+    let out = sync_yield::run(root, &mut cmd)?;
     // Exit code 3 = partial result (--keep_going): still useful.
     if !out.status.success() && out.status.code() != Some(3) {
         return Err(format!("bazel query failed; see {LOG_FILE}"));
@@ -938,6 +948,9 @@ pub fn run(dir: Option<&Path>, extra: &[String]) -> Result<ExitCode, String> {
     };
     let root = workspace::find_workspace_root(&start)
         .ok_or_else(|| format!("no Bazel workspace found above {}", start.display()))?;
+    if sync_yield::yield_sync(&root, std::time::Duration::from_secs(10)) {
+        eprintln!("zbazel: paused the background Java sync; this sync replaces it.");
+    }
     let report = sync(&root, extra, &BazelOutput::Stderr, &|step| {
         eprintln!("zbazel: {step}…")
     })?;

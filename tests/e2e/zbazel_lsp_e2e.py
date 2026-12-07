@@ -26,9 +26,9 @@ TIMEOUT = 900
 
 
 class Server:
-    def __init__(self, cmd, cwd):
+    def __init__(self, cmd, cwd, env=None):
         self.proc = subprocess.Popen(
-            cmd, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=sys.stderr
+            cmd, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=sys.stderr
         )
         self.messages = []
         self.cond = threading.Condition()
@@ -85,6 +85,75 @@ def ends(messages):
 
 def shown(messages):
     return [m["params"]["message"] for m in messages if m.get("method") == "window/showMessage"]
+
+
+SLOW_BAZEL = """#!/bin/sh
+# The first background-sync command hangs like a long sync; Ctrl+C (SIGINT)
+# makes it exit with Bazel's "interrupted" code 8. Everything else is Bazel.
+case " $* " in
+  *" --tool_tag=zbazel-sync "*)
+    if [ ! -e "$SLOW_MARK" ]; then
+      touch "$SLOW_MARK"
+      trap 'exit 8' INT
+      sleep 120 &
+      wait $!
+      exit 8
+    fi ;;
+esac
+exec bazel "$@"
+"""
+
+
+def yield_check(ws, zbazel):
+    """A ▶ command started during a background sync doesn't wait for it: it
+    interrupts the sync, runs at once, and the sync resumes afterwards."""
+    import tempfile
+
+    failures = []
+    tmp = Path(tempfile.mkdtemp(prefix="zbazel-yield-"))
+    wrapper = tmp / "slow-bazel"
+    wrapper.write_text(SLOW_BAZEL)
+    wrapper.chmod(0o755)
+    env = dict(os.environ, ZBAZEL_BAZEL=str(wrapper), SLOW_MARK=str(tmp / "slowed"))
+    server = Server([zbazel, "lsp"], ws, env=env)
+    server.send({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+        "processId": None,
+        "rootUri": ws.as_uri(),
+        "capabilities": {"window": {"workDoneProgress": True}},
+    }})
+    server.send({"jsonrpc": "2.0", "method": "initialized", "params": {}})
+    pid_file = ws / ".eclipse/zbazel/sync.pid"
+    deadline = time.time() + 120
+    while not (pid_file.is_file() and (tmp / "slowed").exists()) and time.time() < deadline:
+        time.sleep(0.2)
+    if not pid_file.is_file():
+        failures.append("the background sync never started a Bazel command")
+
+    started = time.time()
+    build = subprocess.run(
+        [zbazel, "build", f"--file={ws / 'platform/src/main/java/com/acme/platform/Money.java'}"],
+        cwd=ws, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+    )
+    took = time.time() - started
+    print(build.stdout[-1500:], flush=True)
+    print(f"user build took {took:.1f}s (the slowed sync would have taken 120s)", flush=True)
+    if build.returncode != 0:
+        failures.append(f"user build failed ({build.returncode})")
+    if "paused the Java sync" not in build.stdout:
+        failures.append("the user build did not pause the sync")
+    if took > 90:
+        failures.append(f"the user build waited for the sync ({took:.0f}s)")
+
+    msgs = server.wait_for("resumed sync", lambda m: any("Java projects" in e.get("message", "") for e in ends(m)))
+    print("sync progress ends:", [e.get("message") for e in ends(msgs)], flush=True)
+    if not ends(msgs) or "paused for your Bazel command" not in ends(msgs)[0].get("message", ""):
+        failures.append(f"the first sync wasn't reported as paused: {ends(msgs)}")
+    if any("failed" in s for s in shown(msgs)):
+        failures.append(f"a paused sync was reported as failed: {shown(msgs)}")
+    server.send({"jsonrpc": "2.0", "id": 2, "method": "shutdown"})
+    server.send({"jsonrpc": "2.0", "method": "exit"})
+    server.proc.wait(timeout=60)
+    return failures
 
 
 def automatic_view_check(ws, zbazel):
@@ -257,13 +326,14 @@ def main():
 
     shutil.rmtree(new_pkg, ignore_errors=True)
     failures += automatic_view_check(ws, args.zbazel)
+    failures += yield_check(ws, args.zbazel)
     if failures:
         log = ws / ".eclipse/zbazel/sync.log"
         if log.exists():
             print("\nsync.log (last 60 lines):\n" + "\n".join(log.read_text().splitlines()[-60:]))
         print("\nFAILED:\n  " + "\n  ".join(failures))
         sys.exit(1)
-    print("\nOK: auto sync on startup and on BUILD changes; automatic project view.")
+    print("\nOK: auto sync on startup and on BUILD changes; automatic project view; sync gives way to user commands.")
 
 
 if __name__ == "__main__":

@@ -112,8 +112,11 @@ afterwards. Progress ("Bazel sync") is shown in the status bar; Bazel's output
 goes to `.eclipse/zbazel/sync.log`, and failures show a notification. The
 sync only *analyzes* the code in your view (it never compiles it, so a
 half-edited Java file can't make it fail) and builds the jars of libraries
-outside the view. Bazel runs one command at a time, so a build or test you
-start while a sync runs waits for it.
+outside the view. Bazel runs one command at a time, so the background sync
+gives way to you: a ▶ build, test or run (or any `zbazel build|test|run`)
+interrupts it like Ctrl+C, starts at once ("paused the Java sync for this
+command"), and the sync resumes afterwards without applying anything half
+done.
 
 Changed projects are picked up by jdtls automatically. New and removed
 projects too, without restarting anything: jdtls only imports projects by

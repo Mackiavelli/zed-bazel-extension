@@ -311,6 +311,16 @@ package isn't covered, it runs `bazel query --output=package
 triggers a sync. The root package is never added (it would mean the whole
 repository). Choosing a team view replaces the automatic one.
 
+**Giving way to user commands.** Bazel serializes commands per output base,
+so the background sync must not hold the lock while the user waits. All its
+Bazel commands (`build` phases, the automatic view's `query`) run with
+`--tool_tag=zbazel-sync`, and the running one's PID is in
+`.eclipse/zbazel/sync.pid`. `zbazel build|test|run` and a manual `zbazel java
+sync` send it SIGINT (Bazel cancels the command, exit code 8) after checking
+via `ps` that the process carries the tag, wait for it to exit, then run. The
+sync step returns "interrupted", nothing is written, and the worker retries
+after 3 s; the retry queues behind the user's command in Bazel.
+
 Robustness rules:
 - **Failed analysis never removes projects.** With `--keep_going`, a package
   whose BUILD file has an error (and every package depending on it) produces

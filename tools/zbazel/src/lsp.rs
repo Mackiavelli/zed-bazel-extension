@@ -29,7 +29,7 @@ use std::time::{Duration, Instant, SystemTime};
 use serde_json::{json, Value};
 
 use crate::java_sync::{self, BazelOutput, SyncReport, ViewState};
-use crate::{cli_link, init, java, jdtls_link, scope, workspace};
+use crate::{cli_link, init, java, jdtls_link, scope, sync_yield, workspace};
 
 /// Runs a sync; a trait so tests don't need Bazel.
 pub trait Syncer: Send + Sync {
@@ -59,6 +59,8 @@ pub struct Timing {
     pub poll: Duration,
     /// How long to wait for the client to accept a progress token.
     pub reply: Duration,
+    /// Wait before resuming a sync that gave way to a user command.
+    pub resume: Duration,
 }
 
 impl Default for Timing {
@@ -67,6 +69,7 @@ impl Default for Timing {
             debounce: Duration::from_millis(1500),
             poll: Duration::from_secs(2),
             reply: Duration::from_secs(2),
+            resume: Duration::from_secs(3),
         }
     }
 }
@@ -355,9 +358,11 @@ fn report_summary(r: &SyncReport) -> String {
     )
 }
 
-fn run_sync(client: &Client, session: &Session, syncer: &dyn Syncer, timing: Timing) {
+/// Runs one sync; returns true if it gave way to a user command (and must
+/// be resumed).
+fn run_sync(client: &Client, session: &Session, syncer: &dyn Syncer, timing: Timing) -> bool {
     let Some(root) = &session.root else {
-        return;
+        return false;
     };
     let token = session.progress.then(|| {
         let token = format!("zbazel-sync-{}", client.next_id.fetch_add(1, Ordering::Relaxed));
@@ -378,9 +383,11 @@ fn run_sync(client: &Client, session: &Session, syncer: &dyn Syncer, timing: Tim
         }
     };
     let result = syncer.sync(root, &progress);
+    let interrupted = matches!(&result, Err(e) if e == sync_yield::INTERRUPTED);
     let end = match &result {
         Ok(r) if r.build_ok => report_summary(r),
         Ok(r) => format!("{} (with Bazel errors)", report_summary(r)),
+        Err(_) if interrupted => "paused for your Bazel command; resumes after it".to_string(),
         Err(_) => "failed".to_string(),
     };
     let log = java_sync::LOG_FILE;
@@ -432,6 +439,10 @@ fn run_sync(client: &Client, session: &Session, syncer: &dyn Syncer, timing: Tim
                 );
             }
         }
+        Err(_) if interrupted => client.log(
+            MSG_INFO,
+            "zbazel: sync paused for a Bazel command you started; it resumes afterwards",
+        ),
         Err(e) => client.warn_once(&format!("Bazel sync failed: {e}. Bazel's output: {log}")),
     }
     // Ended last, so the status bar also covers updating jdtls and every
@@ -442,6 +453,7 @@ fn run_sync(client: &Client, session: &Session, syncer: &dyn Syncer, timing: Tim
             json!({"token": token, "value": {"kind": "end", "message": end}}),
         );
     }
+    interrupted
 }
 
 /// The sync worker: debounces triggers and runs one sync at a time.
@@ -464,7 +476,14 @@ fn worker(
                 Err(RecvTimeoutError::Timeout) => break,
             }
         }
-        run_sync(&client, &session, syncer.as_ref(), timing);
+        // A sync that gave way to a user command is retried; the retry waits
+        // in Bazel's queue behind that command.
+        while run_sync(&client, &session, syncer.as_ref(), timing) {
+            match rx.recv_timeout(timing.resume) {
+                Ok(Event::Shutdown) | Err(RecvTimeoutError::Disconnected) => return,
+                Ok(Event::Trigger) | Err(RecvTimeoutError::Timeout) => {}
+            }
+        }
     }
 }
 
@@ -639,7 +658,17 @@ fn auto_view_worker(
             continue;
         }
         let mut wanted = packages.clone();
-        match syncer.java_deps(&root, &packages) {
+        let mut deps = syncer.java_deps(&root, &packages);
+        for _ in 0..20 {
+            match &deps {
+                Err(e) if e == sync_yield::INTERRUPTED => {
+                    std::thread::sleep(Duration::from_secs(3));
+                    deps = syncer.java_deps(&root, &packages);
+                }
+                _ => break,
+            }
+        }
+        match deps {
             // Main-repository packages only.
             Ok(deps) => wanted.extend(
                 deps.into_iter()
@@ -886,12 +915,17 @@ mod tests {
     struct FakeSyncer {
         calls: AtomicUsize,
         queried: Mutex<Vec<String>>,
+        /// The first sync gives way to a user command.
+        interrupt_first: bool,
     }
 
     impl Syncer for FakeSyncer {
         fn sync(&self, _root: &Path, progress: &dyn Fn(&str)) -> Result<SyncReport, String> {
             let n = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
             progress("analyzing the project view");
+            if self.interrupt_first && n == 1 {
+                return Err(sync_yield::INTERRUPTED.to_string());
+            }
             Ok(SyncReport {
                 targets: 3,
                 projects: 2,
@@ -921,6 +955,7 @@ mod tests {
             debounce: Duration::from_millis(100),
             poll: Duration::from_millis(50),
             reply: Duration::from_millis(50),
+            resume: Duration::from_millis(100),
         }
     }
 
@@ -942,9 +977,12 @@ mod tests {
 
     impl Server {
         fn start() -> Self {
+            Self::with(FakeSyncer::default())
+        }
+        fn with(fake: FakeSyncer) -> Self {
             let (reader, input) = std::io::pipe().unwrap();
             let out = Buffer::default();
-            let syncer = Arc::new(FakeSyncer::default());
+            let syncer = Arc::new(fake);
             let (o, s) = (out.clone(), syncer.clone());
             let thread = std::thread::spawn(move || {
                 run(&mut BufReader::new(reader), Box::new(o), s, fast()).unwrap()
@@ -1138,6 +1176,39 @@ mod tests {
             "textDocument": {"uri": format!("file://{}", platform_file.display()), "languageId": "java", "version": 1, "text": ""}}}));
         std::thread::sleep(Duration::from_millis(400));
         assert_eq!(server.syncer.queried.lock().unwrap().len(), 1);
+        assert_eq!(server.stop().0, ExitCode::SUCCESS);
+    }
+
+    #[test]
+    fn a_sync_that_gave_way_resumes_without_a_warning() {
+        let root = workspace("resume", "directories:\n  a\n");
+        let mut server = Server::with(FakeSyncer {
+            interrupt_first: true,
+            ..Default::default()
+        });
+        server.initialize(&root);
+        let m = server
+            .out
+            .wait_for("resumed sync", |m| progress_ends(m) >= 2);
+        let ends: Vec<String> = methods(&m, "$/progress")
+            .iter()
+            .filter(|v| v["params"]["value"]["kind"] == "end")
+            .map(|v| {
+                v["params"]["value"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .to_string()
+            })
+            .collect();
+        assert_eq!(ends[0], "paused for your Bazel command; resumes after it");
+        assert_eq!(ends[1], "2 Java projects from 3 targets (2 updated)");
+        assert!(
+            !methods(&m, "window/showMessage")
+                .iter()
+                .any(|v| v["params"]["message"].to_string().contains("failed")),
+            "an interrupted sync must not warn"
+        );
+        assert_eq!(server.calls(), 2);
         assert_eq!(server.stop().0, ExitCode::SUCCESS);
     }
 

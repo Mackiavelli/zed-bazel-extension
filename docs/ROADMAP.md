@@ -72,7 +72,6 @@ commit or pull request that delivered them.
 
 | # | Feature | Imp. | Cx. | Tags |
 |---|---|---|---|---|
-| 5.1 | A sync gives way to your commands: when you start a ▶ build or test, the running sync stops and resumes later (today your command waits for the sync) | P1 | M | `zbazel` |
 | 5.2 | Incremental sync: only re-analyze packages affected by the changed BUILD file, for very large views | P2 | L | `zbazel` `aspect` |
 | 5.3 | Sync when a new source folder appears without a BUILD change (e.g. a first test under `src/test/java` matched by a glob) | P2 | S | `zbazel` |
 | 5.4 | Remote cache with "download minimal outputs" (if adopted): make sure the sync still downloads the jars jdtls needs | P2 | S | `zbazel` |
@@ -128,7 +127,7 @@ commit or pull request that delivered them.
 ## Suggested order
 
 1. The P0s: 2.1, 2.2 and 10.1; then registry publication (1.3).
-2. Then 5.1, 5.5, 6.1, 3.1–3.3 and 4.1.
+2. Then 6.1/6.2 (errors as diagnostics), 3.1–3.3 and 4.1.
 3. Then debugging (6.3) and BUILD-file navigation (7.1).
 
 ## Done
@@ -139,6 +138,7 @@ commit or pull request that delivered them.
 |---|---|---|
 | 1.1 | Prebuilt `zbazel` binaries per release (Linux x86_64/arm64 static, macOS arm64/x86_64), with SHA-256 checksums | v0.1.0, `.github/workflows/release.yml` |
 | 1.2 | Extension downloads the matching `zbazel` on first use (setting or `PATH` as fallback/override) and links it into `~/.local/bin` for tasks | v0.1.0 |
+| 5.1 | The background sync gives way to user commands: its Bazel processes carry `--tool_tag=zbazel-sync` and their PID is in `.eclipse/zbazel/sync.pid`; `zbazel build\|test\|run` sends SIGINT, the sync (exit 8) writes nothing and resumes after 3 s, queued behind the user's command | after v0.1.0 |
 | 5.5 | Fast ▶: the sync writes a file → target map (`.eclipse/zbazel/targets.json`, with each package's BUILD mtime); build/test/run use it instead of `bazel query`, falling back when a BUILD file changed or the file isn't covered | after v0.1.0 |
 | 1.7 | No manual commands: `.zed/tasks.json` generated and refreshed by the language server (tasks call zbazel by absolute path), project view chosen (automatic view growing with opened files when no single team view exists) and Java synced automatically | after v0.1.0 |
 | 1.3 (part) | GPL-3.0-only LICENSE (accepted by the registry), versions checked against the release tag | v0.1.0 |
