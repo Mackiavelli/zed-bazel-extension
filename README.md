@@ -190,7 +190,8 @@ extension from a release tag.
      [Java support](#java-support-iteration-2)).
    **Zed on Windows with a WSL project:** Zed builds dev extensions on the
    Windows side. Clone this repository onto a Windows drive (e.g.
-   `C:\src\zed-bazel-extension`) with Git for Windows, and install Rust
+   `C:\src\zed-bazel-extension`, not a Box/OneDrive/Dropbox folder: Git
+   can't fetch the grammar inside synced folders) with Git for Windows, and install Rust
    (rustup) on Windows too. Installing from a `\\wsl.localhost\...` folder
    is untested and likely fails at "compiling grammar 'starlark'" (Git for
    Windows distrusts such folders). Your monorepo stays in WSL (on its Linux file system, not
