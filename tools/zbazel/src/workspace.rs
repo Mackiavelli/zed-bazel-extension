@@ -1,6 +1,7 @@
 //! Bazel workspace and package discovery from file paths.
 
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 
 const WORKSPACE_MARKERS: &[&str] = &["MODULE.bazel", "REPO.bazel", "WORKSPACE.bazel", "WORKSPACE"];
 const BUILD_FILES: &[&str] = &["BUILD.bazel", "BUILD"];
@@ -83,9 +84,98 @@ pub fn absolute(path: &Path) -> PathBuf {
     }
 }
 
+/// Is the slash-separated relative path `path` equal to or below `dir`?
+/// (`a/b` is within `a`, `ab` is not.) Allocation-free.
+pub fn is_within(path: &str, dir: &str) -> bool {
+    path.strip_prefix(dir)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+/// Decodes `%XX` escapes (as in URIs); `None` if the result isn't UTF-8.
+pub fn percent_decode(s: &str) -> Option<String> {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        // Bytes, not string slices: `%` before a multi-byte character
+        // mustn't split it.
+        let hex = |b: u8| (b as char).to_digit(16);
+        if let (b'%', Some(&h), Some(&l)) = (bytes[i], bytes.get(i + 1), bytes.get(i + 2)) {
+            if let (Some(h), Some(l)) = (hex(h), hex(l)) {
+                out.push((h * 16 + l) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).ok()
+}
+
+/// Runs git in `root`; its output if it succeeded.
+pub fn git(root: &Path, args: &[&str]) -> Option<std::process::Output> {
+    Command::new("git")
+        .current_dir(root)
+        .args(args)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+}
+
+/// The repository's local exclude file (`.git/info/exclude`: never
+/// committed, shared by all worktrees), if `root` is in a git repository.
+pub fn git_exclude_file(root: &Path) -> Option<PathBuf> {
+    let out = git(root, &["rev-parse", "--git-path", "info/exclude"])?;
+    Some(root.join(String::from_utf8_lossy(&out.stdout).trim()))
+}
+
+/// Appends `marker` and `entries` to the exclude file `path` unless the
+/// marker is already there. Returns true if it wrote them.
+pub fn add_git_excludes(path: &Path, marker: &str, entries: &[&str]) -> bool {
+    let mut content = std::fs::read_to_string(path).unwrap_or_default();
+    if content.contains(marker) {
+        return false;
+    }
+    if !content.is_empty() && !content.ends_with('\n') {
+        content.push('\n');
+    }
+    content.push_str(marker);
+    content.push('\n');
+    for e in entries {
+        content.push_str(e);
+        content.push('\n');
+    }
+    path.parent().map(std::fs::create_dir_all);
+    std::fs::write(path, content).is_ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn within() {
+        assert!(is_within("a/b", "a"));
+        assert!(is_within("a", "a"));
+        assert!(!is_within("ab", "a"));
+        assert!(!is_within("b/a", "a"));
+    }
+
+    #[test]
+    fn decoding() {
+        assert_eq!(
+            percent_decode("/a%20b/%C3%A9%2").as_deref(),
+            Some("/a b/é%2")
+        );
+        assert_eq!(percent_decode("%FF"), None);
+        // Used to panic (a string slice inside a multi-byte character).
+        assert_eq!(percent_decode("/a%€b").as_deref(), Some("/a%€b"));
+        assert_eq!(percent_decode("%aé").as_deref(), Some("%aé"));
+        assert_eq!(percent_decode("%4").as_deref(), Some("%4"));
+    }
 
     #[test]
     fn labels() {

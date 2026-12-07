@@ -294,18 +294,21 @@ impl Context {
     }
 }
 
-pub(crate) fn bazel_binary() -> String {
-    if let Ok(b) = std::env::var("ZBAZEL_BAZEL") {
-        if !b.trim().is_empty() {
-            return b;
+/// The Bazel binary; looked up on PATH once per process.
+pub(crate) fn bazel_binary() -> &'static str {
+    static BAZEL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    BAZEL.get_or_init(|| {
+        if let Ok(b) = std::env::var("ZBAZEL_BAZEL") {
+            if !b.trim().is_empty() {
+                return b;
+            }
         }
-    }
-    for candidate in ["bazel", "bazelisk"] {
-        if which(candidate).is_some() {
-            return candidate.to_string();
-        }
-    }
-    "bazel".to_string()
+        ["bazel", "bazelisk"]
+            .into_iter()
+            .find(|c| which(c).is_some())
+            .unwrap_or("bazel")
+            .to_string()
+    })
 }
 
 pub(crate) fn which(binary: &str) -> Option<PathBuf> {
@@ -512,7 +515,7 @@ fn execute(verb: Verb, opts: &Options) -> Result<ExitCode, String> {
     let targets = resolve_targets(verb, &ctx, opts)?;
     let args = bazel_args(verb, &targets, opts)?;
     let bazel = bazel_binary();
-    let display = std::iter::once(bazel.as_str())
+    let display = std::iter::once(bazel)
         .chain(args.iter().map(String::as_str))
         .map(shell_quote)
         .collect::<Vec<_>>()
@@ -525,7 +528,7 @@ fn execute(verb: Verb, opts: &Options) -> Result<ExitCode, String> {
         return Ok(ExitCode::SUCCESS);
     }
     eprintln!("\x1b[1m$ {display}\x1b[0m");
-    let mut command = Command::new(&bazel);
+    let mut command = Command::new(bazel);
     command.current_dir(&ctx.root).args(&args);
     exec(command)
 }

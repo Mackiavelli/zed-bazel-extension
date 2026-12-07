@@ -126,22 +126,7 @@ fn result_of(reply: Value) -> Result<Value, String> {
 
 /// Path of a `file:` URI as jdtls writes them (`file:/a/b/` or `file:///a/b`).
 fn uri_path(uri: &str) -> Option<PathBuf> {
-    let rest = uri.strip_prefix("file:")?;
-    let bytes = rest.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(b) = u8::from_str_radix(&rest[i + 1..i + 3], 16) {
-                out.push(b);
-                i += 3;
-                continue;
-            }
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    let path = String::from_utf8(out).ok()?;
+    let path = crate::workspace::percent_decode(uri.strip_prefix("file:")?)?;
     Some(PathBuf::from(format!("/{}", path.trim_start_matches('/'))))
 }
 

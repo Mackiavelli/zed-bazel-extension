@@ -71,7 +71,7 @@ pub fn is_automatic(root: &Path) -> bool {
 fn covered(package: &str, directories: &[String]) -> bool {
     directories.iter().any(|d| {
         let d = d.trim_matches('/');
-        d.is_empty() || d == "." || package == d || package.starts_with(&format!("{d}/"))
+        d.is_empty() || d == "." || workspace::is_within(package, d)
     })
 }
 

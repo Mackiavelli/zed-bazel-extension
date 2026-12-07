@@ -57,6 +57,16 @@ pub fn run(root: &Path, cmd: &mut Command) -> Result<Output, String> {
 /// The command line of a running process, if any (`ps` works on Linux and
 /// macOS).
 fn command_line(pid: u32) -> Option<String> {
+    #[cfg(target_os = "linux")]
+    {
+        // No process to spawn: this is polled while waiting for the exit.
+        // A zombie (exited, not yet reaped) has an empty command line.
+        let raw = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+        let line = String::from_utf8_lossy(&raw).replace('\0', " ");
+        let line = line.trim();
+        return (!line.is_empty()).then(|| line.to_string());
+    }
+    #[allow(unreachable_code)]
     let out = Command::new("ps")
         .args(["-p", &pid.to_string(), "-o", "command="])
         .stdin(Stdio::null())

@@ -154,6 +154,15 @@ jobs:
           # The platform library is a project reference, not a jar.
           grep -q 'path="/platform"' services/orders/.classpath
           grep -q 'lombok' platform/.classpath
+          # Jar paths (from the build events' execution root) point at real
+          # files in Bazel's output base.
+          ob="$(bazel info output_base)"
+          jars=$(grep -ho 'kind="lib" path="[^"]*"' platform/.classpath services/orders/.classpath | sed 's/.*path="//; s/"$//')
+          test -n "$jars"
+          for j in $jars; do
+            test -f "$j" || { echo "missing jar: $j"; exit 1; }
+            case "$j" in "$ob"/*) ;; *) echo "jar outside output base: $j"; exit 1;; esac
+          done
           # A second sync changes nothing.
           zbazel java sync 2>&1 | tee "$RUNNER_TEMP/sync.log"
           grep -q '0 updated' "$RUNNER_TEMP/sync.log"

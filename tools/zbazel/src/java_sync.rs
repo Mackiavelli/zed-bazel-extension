@@ -106,7 +106,7 @@ pub struct ViewScope {
 
 fn under(package: &str, dir: &str) -> bool {
     let dir = dir.trim_matches('/');
-    dir.is_empty() || dir == "." || package == dir || package.starts_with(&format!("{dir}/"))
+    dir.is_empty() || dir == "." || crate::workspace::is_within(package, dir)
 }
 
 impl ViewScope {
@@ -217,14 +217,13 @@ pub fn generate(
             packages.entry(t.package.as_str()).or_default().push(t);
         }
     }
-    fn project_of<'t>(
-        view: &ViewScope,
-        packages: &BTreeMap<&str, Vec<&JavaTarget>>,
-        t: &'t JavaTarget,
-    ) -> Option<&'t str> {
-        (view.contains(t) && packages.contains_key(t.package.as_str()))
-            .then_some(t.package.as_str())
-    }
+    // Project of each target in the view, computed once: the walks below
+    // visit the same targets for every project.
+    let project_of: BTreeMap<&str, &str> = targets
+        .iter()
+        .filter(|t| packages.contains_key(t.package.as_str()) && view.contains(t))
+        .map(|t| (t.label.as_str(), t.package.as_str()))
+        .collect();
 
     let mut projects = Vec::new();
     for (package, members) in &packages {
@@ -260,7 +259,7 @@ pub fn generate(
             let Some(dep) = by_label.get(label) else {
                 continue; // not a Java target (e.g. a filegroup)
             };
-            match project_of(view, &packages, dep) {
+            match project_of.get(label).copied() {
                 Some(p) if p == *package => {}
                 Some(p) => {
                     project_refs.insert(project_name(p, workspace_name));
@@ -386,17 +385,25 @@ impl Environment for (BazelPaths, PathBuf) {
     }
 
     fn java_package(&self, workspace_path: &str) -> Option<String> {
+        use std::io::BufRead;
         let (_, root) = self;
-        let text = std::fs::read_to_string(root.join(workspace_path)).ok()?;
-        declared_package(&text)
+        let file = std::fs::File::open(root.join(workspace_path)).ok()?;
+        // The declaration precedes the code: read only up to it.
+        declared_package_in(std::io::BufReader::new(file).lines().map_while(Result::ok))
     }
 }
 
 /// The `package a.b.c;` declaration of a Java source, skipping comments.
+#[cfg(test)]
 pub fn declared_package(text: &str) -> Option<String> {
+    declared_package_in(text.lines())
+}
+
+/// [`declared_package`] over lines; stops at the first line of code.
+fn declared_package_in<L: AsRef<str>>(lines: impl Iterator<Item = L>) -> Option<String> {
     let mut in_block = false;
-    for line in text.lines() {
-        let mut line = line.trim();
+    for line in lines {
+        let mut line = line.as_ref().trim();
         if in_block {
             match line.find("*/") {
                 Some(i) => {
@@ -422,6 +429,24 @@ pub fn declared_package(text: &str) -> Option<String> {
             .map(|rest| rest.trim_end_matches(';').trim().to_string());
     }
     None
+}
+
+/// Bazel's paths from the build's `workspaceInfo` event, which saves a
+/// separate `bazel info` command: the execution root is
+/// `<output_base>/execroot/<name>`.
+fn bazel_paths_from_bep(bep: &str) -> Option<BazelPaths> {
+    let line = bep.lines().find(|l| l.contains("\"localExecRoot\""))?;
+    let event: Value = serde_json::from_str(line).ok()?;
+    let exec_root = PathBuf::from(event.pointer("/workspaceInfo/localExecRoot")?.as_str()?);
+    let output_base = exec_root
+        .parent()
+        .filter(|p| p.file_name().is_some_and(|n| n == "execroot"))?
+        .parent()?
+        .to_path_buf();
+    Some(BazelPaths {
+        execution_root: exec_root,
+        output_base,
+    })
 }
 
 fn bazel_info(root: &Path) -> Result<BazelPaths, String> {
@@ -451,7 +476,8 @@ fn bazel_info(root: &Path) -> Result<BazelPaths, String> {
 /// Files ending in `.zbazel-java.json` named in a build event JSON file.
 pub fn info_files_from_bep(bep: &str) -> Vec<PathBuf> {
     let mut files = BTreeSet::new();
-    for line in bep.lines() {
+    // Only parse the events that can name one (most are progress output).
+    for line in bep.lines().filter(|l| l.contains(".zbazel-java.json")) {
         let Ok(event) = serde_json::from_str::<Value>(line) else {
             continue;
         };
@@ -583,35 +609,8 @@ const GIT_EXCLUDES: &[&str] = &[
 /// (`.git/info/exclude`: never committed, shared by all worktrees), once.
 /// Returns true if it added them.
 pub fn exclude_from_git(root: &Path) -> bool {
-    let Ok(out) = Command::new("git")
-        .current_dir(root)
-        .args(["rev-parse", "--git-path", "info/exclude"])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-    else {
-        return false;
-    };
-    if !out.status.success() {
-        return false;
-    }
-    let path = root.join(String::from_utf8_lossy(&out.stdout).trim());
-    let current = std::fs::read_to_string(&path).unwrap_or_default();
-    if current.contains(GIT_EXCLUDE_MARKER) {
-        return false;
-    }
-    let mut content = current;
-    if !content.is_empty() && !content.ends_with('\n') {
-        content.push('\n');
-    }
-    content.push_str(GIT_EXCLUDE_MARKER);
-    content.push('\n');
-    for e in GIT_EXCLUDES {
-        content.push_str(e);
-        content.push('\n');
-    }
-    path.parent().map(std::fs::create_dir_all);
-    std::fs::write(&path, content).is_ok()
+    workspace::git_exclude_file(root)
+        .is_some_and(|path| workspace::add_git_excludes(&path, GIT_EXCLUDE_MARKER, GIT_EXCLUDES))
 }
 
 /// Main-repository packages of targets that failed (analysis or loading),
@@ -632,7 +631,9 @@ pub fn failed_packages_from_bep(bep: &str) -> BTreeSet<String> {
         }
     }
     let mut packages = BTreeSet::new();
-    for line in bep.lines() {
+    // Only parse events that can report a failure.
+    let candidate = |l: &&str| l.contains("\"aborted\"") || l.contains("\"completed\"");
+    for line in bep.lines().filter(candidate) {
         let Ok(event) = serde_json::from_str::<Value>(line) else {
             continue;
         };
@@ -881,7 +882,10 @@ pub fn sync(
         eprintln!("zbazel: could not write the target cache: {e}");
     }
 
-    let paths = bazel_info(root)?;
+    let paths = match bazel_paths_from_bep(&events) {
+        Some(paths) => paths,
+        None => bazel_info(root)?,
+    };
     let workspace_name = root
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -1253,6 +1257,26 @@ mod tests {
                 "/x/bazel-out/k8/bin/platform/platform.zbazel-java.json"
             )]
         );
+    }
+
+    #[test]
+    fn bep_bazel_paths() {
+        let bep = concat!(
+            r#"{"id":{"started":{}},"started":{"command":"build"}}"#,
+            "\n",
+            r#"{"id":{"workspace":{}},"workspaceInfo":{"localExecRoot":"/cache/ob/execroot/_main"}}"#,
+            "\n"
+        );
+        let paths = bazel_paths_from_bep(bep).unwrap();
+        assert_eq!(
+            paths.execution_root,
+            PathBuf::from("/cache/ob/execroot/_main")
+        );
+        assert_eq!(paths.output_base, PathBuf::from("/cache/ob"));
+        // Unexpected layout or no event: `bazel info` is used instead.
+        let odd = r#"{"id":{"workspace":{}},"workspaceInfo":{"localExecRoot":"/elsewhere/_main"}}"#;
+        assert!(bazel_paths_from_bep(odd).is_none());
+        assert!(bazel_paths_from_bep("").is_none());
     }
 
     #[test]

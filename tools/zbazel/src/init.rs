@@ -8,8 +8,8 @@
 //! instead of Maven/Gradle. Tasks call zbazel by its absolute path, so they
 //! work whether or not zbazel is on `PATH`.
 
-use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode, Stdio};
+use std::path::Path;
+use std::process::ExitCode;
 
 use crate::scope::{self, Candidate};
 use crate::workspace;
@@ -289,34 +289,20 @@ const GIT_EXCLUDE_MARKER: &str = "# zbazel: generated Zed tasks";
 /// Hides the generated tasks file from git (`.git/info/exclude`), unless git
 /// already tracks it.
 fn exclude_from_git(root: &Path, tasks_path: &Path) {
-    let git = |args: &[&str]| {
-        Command::new("git")
-            .current_dir(root)
-            .args(args)
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output()
-            .ok()
-            .filter(|o| o.status.success())
-    };
-    if git(&["ls-files", "--error-unmatch", &tasks_path.to_string_lossy()]).is_some() {
-        return; // tracked
-    }
-    let Some(out) = git(&["rev-parse", "--git-path", "info/exclude"]) else {
+    let Some(path) = workspace::git_exclude_file(root) else {
         return;
     };
-    let path: PathBuf = root.join(String::from_utf8_lossy(&out.stdout).trim());
-    let mut content = std::fs::read_to_string(&path).unwrap_or_default();
-    if content.contains(GIT_EXCLUDE_MARKER) {
-        return;
+    if std::fs::read_to_string(&path).is_ok_and(|c| c.contains(GIT_EXCLUDE_MARKER)) {
+        return; // done before
     }
-    if !content.is_empty() && !content.ends_with('\n') {
-        content.push('\n');
+    let tracked = workspace::git(
+        root,
+        &["ls-files", "--error-unmatch", &tasks_path.to_string_lossy()],
+    )
+    .is_some();
+    if !tracked {
+        workspace::add_git_excludes(&path, GIT_EXCLUDE_MARKER, &[".zed/tasks.json"]);
     }
-    content.push_str(GIT_EXCLUDE_MARKER);
-    content.push_str("\n.zed/tasks.json\n");
-    path.parent().map(std::fs::create_dir_all);
-    let _ = std::fs::write(&path, content);
 }
 
 pub fn run(
@@ -380,6 +366,7 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Command;
 
     #[test]
     fn render_mentions_all_java_tags() {

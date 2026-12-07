@@ -233,22 +233,7 @@ struct Session {
 
 /// Decodes a `file://` URI into a path.
 fn uri_to_path(uri: &str) -> Option<PathBuf> {
-    let rest = uri.strip_prefix("file://")?;
-    let bytes = rest.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(b) = u8::from_str_radix(&rest[i + 1..i + 3], 16) {
-                out.push(b);
-                i += 3;
-                continue;
-            }
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    Some(PathBuf::from(String::from_utf8(out).ok()?))
+    workspace::percent_decode(uri.strip_prefix("file://")?).map(PathBuf::from)
 }
 
 fn session_from(params: &Value) -> Session {
@@ -645,12 +630,7 @@ fn auto_view_worker(
                     .ok()
                     .map(|p| p.to_string_lossy().into_owned())
             })
-            .filter(|p| {
-                !p.is_empty()
-                    && !view
-                        .iter()
-                        .any(|d| p == d || p.starts_with(&format!("{d}/")))
-            })
+            .filter(|p| !p.is_empty() && !view.iter().any(|d| workspace::is_within(p, d)))
             .collect();
         packages.sort();
         packages.dedup();
@@ -742,10 +722,14 @@ pub fn run(
         Ok(code)
     };
 
-    while let Some(message) = read_message(input)? {
-        let method = message.get("method").and_then(Value::as_str).unwrap_or("");
+    while let Some(mut message) = read_message(input)? {
+        // Taken, not cloned: didOpen carries the whole file.
+        let params = message
+            .get_mut("params")
+            .map(Value::take)
+            .unwrap_or(Value::Null);
         let id = message.get("id").cloned();
-        let params = message.get("params").cloned().unwrap_or(Value::Null);
+        let method = message.get("method").and_then(Value::as_str).unwrap_or("");
         match (method, id) {
             ("", Some(id)) => {
                 // A reply to one of our requests.
