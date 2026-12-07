@@ -191,9 +191,9 @@ extension from a release tag.
    **Zed on Windows with a WSL project:** Zed builds dev extensions on the
    Windows side. Clone this repository onto a Windows drive (e.g.
    `C:\src\zed-bazel-extension`) with Git for Windows, and install Rust
-   (rustup) on Windows too; a `\\wsl.localhost\...` folder fails at
-   "compiling grammar 'starlark'" because Git for Windows won't fetch the
-   grammar there. Your monorepo stays in WSL (on its Linux file system, not
+   (rustup) on Windows too. Installing from a `\\wsl.localhost\...` folder
+   is untested and likely fails at "compiling grammar 'starlark'" (Git for
+   Windows distrusts such folders). Your monorepo stays in WSL (on its Linux file system, not
    `/mnt/c`): Bazel, `zbazel` (the Linux build) and jdtls all run there.
 4. Optional: if `~/.local/bin` is on your `PATH`, `zbazel` links itself
    there so you can also use it in a terminal (`zbazel pick build`, …).
